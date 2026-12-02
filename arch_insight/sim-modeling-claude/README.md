@@ -3,10 +3,13 @@
 LLMServingSim(ServeTwin)의 attention 비용을 sparse · hybrid 구조에 맞게 자세히 쪼개는 방안 정리.
 roofline + HW/SW 오버헤드 구조는 그대로 두고, **KV 읽는 양 · 저장량 · 색인 · top-k · gather · state 갱신**을 op 단위로 나눠 계산하는 것이 목표.
 
-> **먼저 읽을 것: [guide.md](guide.md) — 쉬운 정리 (그림 8장)**
+> **먼저 읽을 것: [guide-roofline.md](guide-roofline.md) — roofline 수식으로 보는 sparse · linear attention (가장 짧은 버전, 그림 11장)**
+> roofline 식 → Full → Sparse(저장량 vs 읽는 양 · 연속 vs 흩어진 읽기 · 블록 vs 토큰 · 그 밖의 갈래) → Linear(공통 op + 종류별 손잡이 5개)에서 식의 어디가 바뀌는지만
+>
+> **개념 정리: [guide.md](guide.md) — 쉬운 정리 (그림 8장)**
 > 지금 시뮬레이터가 attention을 세는 방식 → sparse · hybrid에서 달라지는 것 → 동료 의견 3가지(저장량 ≠ 읽는 양 · 연속 vs 흩어진 읽기 · 토큰 vs 블록)를 개념 위주로. 아래 README 요약과 01 ~ 06은 코드 위치 · op 식까지 적은 자세한 버전
 >
-> **다음: [guide-dataflow.md](guide-dataflow.md) — GPU 데이터 이동으로 보는 모델링 (그림 14장)**
+> **자세한 버전: [guide-dataflow.md](guide-dataflow.md) — GPU 데이터 이동으로 보는 모델링 (그림 14장)**
 > 작은 예제(과거 토큰 8개)로 Full · DSA의 코드 한 줄이 무엇을 읽고 쓰고 기다리는지 손으로 셈 → 실제 128K 수치 → 같은 알고리즘의 다른 구현(커널 합침 · split) → 바이트로 설명 안 되는 top-k · 골라 읽기 → Hybrid state → 값의 출처(구조 · 구현 · 측정) → 동료 의견 → 구현 순서와 판단 기준. 모델링 포인트 9개 · 모델별 비교는 끝의 참조표
 
 - 기준 시뮬레이터: `~/vLLMsim/LLMServingSim` `rebuttal-minimax-eagle3` 브랜치 + `~/vLLMsim/stage` (2026-12-02 확인)
@@ -45,8 +48,9 @@ roofline + HW/SW 오버헤드 구조는 그대로 두고, **KV 읽는 양 · 저
 
 | 문서 | 내용 |
 |---|---|
-| **[guide.md](guide.md)** | **쉬운 정리 — 개념 · 그림 위주, 동료 의견 반영 (먼저 읽기)**. 그림 [figures/](figures/) · 코드 [tools/make_guide_figs.py](tools/make_guide_figs.py) |
-| **[guide-dataflow.md](guide-dataflow.md)** | **데이터 이동으로 보는 모델링 포인트 — HBM ↔ SM 화살표 · SM 안 계산 그림, 포인트 ① ~ ⑨, 동료 의견을 포인트로 정리 (두 번째로 읽기)**. 코드 [tools/make_dataflow_figs.py](tools/make_dataflow_figs.py) |
+| **[guide-roofline.md](guide-roofline.md)** | **roofline 수식으로 보는 sparse · linear attention — 식의 어디가 바뀌는지만, 짧게 (먼저 읽기)**. 코드 [tools/make_roofline_figs.py](tools/make_roofline_figs.py) |
+| **[guide.md](guide.md)** | **쉬운 정리 — 개념 · 그림 위주, 동료 의견 반영**. 그림 [figures/](figures/) · 코드 [tools/make_guide_figs.py](tools/make_guide_figs.py) |
+| **[guide-dataflow.md](guide-dataflow.md)** | **데이터 이동으로 보는 모델링 — 작은 예제 · 구현 차이 · 구현 순서, 포인트 ① ~ ⑨ (자세한 버전)**. 코드 [tools/make_dataflow_figs.py](tools/make_dataflow_figs.py) |
 | [01-sim-today.md](01-sim-today.md) | 현재 시뮬레이터가 attention · KV를 계산하는 세 경로, sparse · hybrid 관련 구현과 빈틈 12개 |
 | [02-op-model.md](02-op-model.md) | 공통 틀 — op 종류, op 기술자 필드, op 종류별 시간 식, 직렬 의존, 요청별 합, 단계(decode · prefill · verify), 저장량, 보정 파라미터 |
 | [03-sparse.md](03-sparse.md) | Sparse 상세 — 색인 점수 · top-k · 골라 읽기 · split 합치기 · 압축 · 저장량 · prefill · verify · 기존 M3 MSA 다듬기 |
