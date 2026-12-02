@@ -6,8 +6,8 @@ roofline + HW/SW 오버헤드 구조는 그대로 두고, **KV 읽는 양 · 저
 > **먼저 읽을 것: [guide.md](guide.md) — 쉬운 정리 (그림 8장)**
 > 지금 시뮬레이터가 attention을 세는 방식 → sparse · hybrid에서 달라지는 것 → 동료 의견 3가지(저장량 ≠ 읽는 양 · 연속 vs 흩어진 읽기 · 토큰 vs 블록)를 개념 위주로. 아래 README 요약과 01 ~ 06은 코드 위치 · op 식까지 적은 자세한 버전
 >
-> **다음: [guide-dataflow.md](guide-dataflow.md) — 연산기 ↔ 메모리 데이터 이동 (그림 7장)**
-> HBM ↔ SM 화살표와 SM 안 계산(색인 점수 · top-k · 골라 읽기 · state 갱신)을 그림으로 보고, 화살표 · 상자마다 시뮬레이터에 넣을 모델링 포인트 9개로 정리
+> **다음: [guide-dataflow.md](guide-dataflow.md) — 연산기 ↔ 메모리 데이터 이동 (그림 10장)**
+> HBM ↔ SM 화살표와 SM 안 계산(색인 점수 · top-k · 골라 읽기 · state 갱신)을 그림으로 보고, 화살표 · 상자마다 시뮬레이터에 넣을 모델링 포인트 9개로 정리. 동료 의견 3가지도 같은 그림 · 포인트 번호로 다시 설명 (8장)
 
 - 기준 시뮬레이터: `~/vLLMsim/LLMServingSim` `rebuttal-minimax-eagle3` 브랜치 + `~/vLLMsim/stage` (2026-12-02 확인)
 - 기준 모델 · 수치: [dataflow-claude](../dataflow-claude/README.md)의 yaml 장부 (커널별 HBM 읽기 · 쓰기)
@@ -46,7 +46,7 @@ roofline + HW/SW 오버헤드 구조는 그대로 두고, **KV 읽는 양 · 저
 | 문서 | 내용 |
 |---|---|
 | **[guide.md](guide.md)** | **쉬운 정리 — 개념 · 그림 위주, 동료 의견 반영 (먼저 읽기)**. 그림 [figures/](figures/) · 코드 [tools/make_guide_figs.py](tools/make_guide_figs.py) |
-| **[guide-dataflow.md](guide-dataflow.md)** | **데이터 이동으로 보는 모델링 포인트 — HBM ↔ SM 화살표 · SM 안 계산 그림, 포인트 ① ~ ⑨ (두 번째로 읽기)**. 코드 [tools/make_dataflow_figs.py](tools/make_dataflow_figs.py) |
+| **[guide-dataflow.md](guide-dataflow.md)** | **데이터 이동으로 보는 모델링 포인트 — HBM ↔ SM 화살표 · SM 안 계산 그림, 포인트 ① ~ ⑨, 동료 의견을 포인트로 정리 (두 번째로 읽기)**. 코드 [tools/make_dataflow_figs.py](tools/make_dataflow_figs.py) |
 | [01-sim-today.md](01-sim-today.md) | 현재 시뮬레이터가 attention · KV를 계산하는 세 경로, sparse · hybrid 관련 구현과 빈틈 12개 |
 | [02-op-model.md](02-op-model.md) | 공통 틀 — op 종류, op 기술자 필드, op 종류별 시간 식, 직렬 의존, 요청별 합, 단계(decode · prefill · verify), 저장량, 보정 파라미터 |
 | [03-sparse.md](03-sparse.md) | Sparse 상세 — 색인 점수 · top-k · 골라 읽기 · split 합치기 · 압축 · 저장량 · prefill · verify · 기존 M3 MSA 다듬기 |

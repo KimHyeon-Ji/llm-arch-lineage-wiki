@@ -12,6 +12,9 @@ m4-inside-sm    SM 안: top-k(일하는 SM 수) · 골라 읽기(주소 · 덩�
 m5-hybrid-flow  Hybrid linear 층 1개 (KDA): state 전부 읽고 다시 씀
 m6-step-mix     한 스텝 이동량 구성 (모델 전체 · 가중치 제외)
 m7-points       모델링 포인트 지도 ① ~ ⑨
+o1-store-vs-read  의견 1: 저장량 = HBM 칸 크기, 읽는 양 = 화살표 굵기
+o2-access         의견 2: 덩어리 크기 · 주소를 아는 시점 (Full · 블록 · 토큰)
+o3-granularity    의견 3: 고르는 단위 b에 따라 같이 바뀌는 화살표 세 개
 """
 import math
 import os
@@ -612,6 +615,194 @@ def m7():
     mr.save(f)
 
 
+# ------------------------------------------------------------------ o1 의견 1: 저장량 vs 읽는 양
+def swr(frac):
+    """저장량 대비 비율 → 굵기 (100%에서 약 16)."""
+    return 2.4 + 14 * math.sqrt(max(frac, 0))
+
+
+def panel(f, x, y, w, h, fam, tag, name):
+    f.rect(x, y, w, h, ms.FAM_BG[fam], "none", 10)
+    f.rect(x, y, 6, h, ms.FAM_ACC[fam], "none", 3)
+    pw = pill(f, x + 20, y + 32, tag, ms.FAM_ACC[fam])
+    f.text(x + 32 + pw, y + 38, name, 17, weight=800)
+
+
+def o1():
+    T = 131072
+    dd = st.D("dsa-v32", 1, T)
+    od = st.ops_layer("dsa-v32", 1, T)
+    s_dsa = T * (dd["kv_row"] + dd["idx_row"])
+    r_idx, r_g = od["idx_r"] / s_dsa, od["kv_gather"] / s_dsa
+    G = {m: gf.gap(m) for m in ("dsa-v32", "kda-k3")}
+    f = mr.Fig("o1-store-vs-read", W, 920)
+    mr.title(f, "의견 1 — 저장량 = HBM 칸의 크기, 읽는 양 = 화살표 굵기 · Full만 둘이 같음",
+             "층 1개 · 요청 1개 · 문맥 128K · 칸 = 그 층에 요청 1개가 차지하는 저장량 · 화살표 = 스텝마다 읽고 쓰는 양 (op 사이 중간값 제외)")
+    Y, PH, PW = 120, 560, 540
+    for fam, tag, name, x in (("full", "기준선", "Full MLA 층", 40), ("sparse", "Sparse", "DSA 층", 610),
+                              ("hybrid", "Hybrid", "KDA 층 (KDA + DSA)", 1180)):
+        panel(f, x, Y, PW, PH, fam, tag, name)
+        f.text(x + 24, Y + 82, "HBM에 저장 (칸 너비 = 저장량)", 14, weight=800, color=MU)
+        f.text(x + 24, Y + 318, "SM", 14, weight=800, color=MU)
+    # Full
+    x = 40
+    chip(f, x + 30, 220, 480, 60, "KV cache — 128K줄", None, mr.BLUE)
+    f.text(x + 30, 304, "→ 문맥이 길수록 칸이 길어짐", 13, color=MU)
+    arrow(f, x + 270, 312, x + 270, 446, READ_C, swr(1.0))
+    f.text(x + 292, 386, "100%", 16, weight=800, color=READ_C)
+    box(f, x + 130, 450, 280, 66, [("attention", 16, 800, INK)], fill="#ffffff")
+    f.text(x + 270, 566, "읽기 = 저장량의 100%", 17, "middle", 800, READ_C)
+    f.text(x + 270, 592, "저장량 · 읽는 양 모두 문맥에 비례", 13.5, "middle", 500, MU)
+    # DSA
+    x = 610
+    kw = 480 * dd["kv_row"] / (dd["kv_row"] + dd["idx_row"])
+    chip(f, x + 30, 220, kw - 4, 60, "KV cache — 128K줄", None, mr.BLUE)
+    chip(f, x + 30 + kw, 220, 480 - kw, 60, "색인 키", None, mr.ORANGE, tsize=13)
+    f.text(x + 30, 304, "→ 문맥이 길수록 칸이 길어짐 (저장은 Full + 색인 키)", 13, color=MU)
+    xi = x + 30 + kw + (480 - kw) / 2
+    arrow(f, x + 230, 312, x + 230, 446, READ_C, swr(r_g))
+    f.text(x + 246, 366, f"{r_g:.1%}", 15, weight=800, color=READ_C)
+    f.text(x + 246, 386, "고른 줄만", 12.5, color=MU)
+    arrow(f, xi, 312, xi, 446, READ_C, swr(r_idx))
+    f.text(xi - 16, 406, f"{r_idx:.0%}", 15, "end", 800, READ_C)
+    f.text(xi - 16, 426, "색인 키 전부", 12.5, "end", 500, MU)
+    box(f, x + 150, 450, 360, 66, [("색인 점수 · 골라 읽기 attention", 15, 800, INK)], fill="#ffffff")
+    f.text(x + 270, 566, f"읽기 = 저장량의 {r_idx + r_g:.0%}", 17, "middle", 800, READ_C)
+    f.text(x + 270, 592, "저장은 그대로 · 읽기만 줄어듦 (문맥이 2,048토큰보다 길 때)", 13.5, "middle", 500, MU)
+    # KDA
+    x = 1180
+    chip(f, x + 150, 220, 240, 60, "state", "요청마다 고정 크기", mr.GREEN)
+    f.text(x + 30, 304, "→ 문맥이 길어도 칸은 그대로", 13, color=MU)
+    arrow(f, x + 225, 312, x + 225, 446, READ_C, swr(1.0))
+    arrow(f, x + 315, 446, x + 315, 312, WRITE_C, swr(1.0))
+    f.text(x + 203, 386, "읽기 100%", 15, "end", 800, READ_C)
+    f.text(x + 337, 386, "쓰기 100%", 15, "start", 800, WRITE_C)
+    box(f, x + 130, 450, 280, 66, [("state 갱신", 16, 800, INK)], fill="#ffffff")
+    f.text(x + 270, 566, "읽기 = 쓰기 = 저장량 전부", 17, "middle", 800, mr.GREEN)
+    f.text(x + 270, 592, "문맥과 무관 · 요청 수에 비례", 13.5, "middle", 500, MU)
+    for x in (40, 610, 1180):
+        f.text(x + 24, 650, "칸 → ① 메모리 모델 · 화살표 → ② ③ roofline 바이트", 13.5, weight=700, color=INK)
+    # 아래
+    f.rect(40, 704, 830, 124, "#eaf1fb", "none", 10)
+    f.text(60, 736, "시뮬레이터에 두 자리가 이미 따로 있음", 16, weight=800, color=DONE_C)
+    f.text(60, 766, "① 칸 크기 → 메모리 모델: 배치 크기 상한 · 선점 · P/D 전송량 (토큰당 + 요청당 고정 두 칸)", 14.5, weight=600)
+    f.text(60, 794, "② ③ 화살표 굵기 → op마다 roofline 바이트: 스텝 시간", 14.5, weight=600)
+    f.rect(890, 704, 830, 124, "#fbefee", "none", 10)
+    f.text(910, 736, "지금은 두 자리를 같은 식('KV 1줄 × 토큰 수')으로 채움", 16, weight=800, color=MISS_C)
+    f.text(910, 766, f"· DSA: 화살표를 칸만큼 굵게 셈 → 스텝 이동이 실제의 {G['dsa-v32'][('rw', 1, 131072)]:.0%} (요청 1개 · 128K)", 14.5, weight=600)
+    f.text(910, 794, f"· KDA + DSA: state 칸을 0으로 셈 → 저장량 {G['kda-k3'][('store', 2048)]:.0%} (2K 요청), "
+                     f"스텝 이동 {G['kda-k3'][('rw', 256, 8192)]:.0%} (요청 256개 · 8K)", 14.5, weight=600)
+    mr.takeaway(f, 884, "칸(①)과 화살표(② ③)를 따로 세면 됨 — 둘 다 모델 구조(config)만으로 계산 가능, 오차 방향이 조건마다 반대라 상수 보정은 불가")
+    mr.save(f)
+
+
+# ------------------------------------------------------------------ o2 의견 2: 덩어리 크기 · 주소 시점
+def o2():
+    f = mr.Fig("o2-access", W, 930)
+    mr.title(f, "의견 2 — 같은 바이트라도 '한 번에 읽는 덩어리 크기'와 '주소를 언제 아는지'가 다름",
+             "층 1개 · 요청 1개 · 문맥 128K · 가운데 화살표 = HBM → SM 읽기를 덩어리 단위로 그림 (조각 수는 개념, 크기 비율은 아래 숫자)")
+    rows = [("full", "기준선", "Full attention", "full", "덩어리 = page 1개 ≈ 42 KB", "× 2,048개 (KV 전부)", (5, 88, 8),
+             [("주소: page 표에 미리 있음", None, INK), ("→ 순서대로 미리 몰아서 읽을 수 있음", None, MU),
+              ("η ≈ 1 — 지금 계산 그대로 둬도 됨", None, MU)]),
+            ("sparse", "Sparse", "블록 단위 (GDN + QSA)", "blk", "덩어리 = 4토큰 블록 ≈ 8 KB", "× 512개 (고른 블록)", (20, 20, 4),
+             [("주소: top-k가 끝나야 앎", 9, INK), ("덩어리 효율 η 측정 필요", 4, INK),
+              ("1바이트당 계산 12회 → η가 시간에 그대로 드러남", None, MU)]),
+            ("sparse", "Sparse", "토큰 단위 (DSA)", "tok", "덩어리 = KV 1줄 656 B (page의 64분의 1)", "× 2,048개 (고른 줄)", (60, 4, 4),
+             [("주소: top-k가 끝나야 앎", 9, INK), ("덩어리 효율 η 측정 필요", 4, INK),
+              ("1바이트당 계산 425회 → 계산이 병목일 수도", 6, MU)])]
+    import random
+    rnd = random.Random(3)
+    y = 130
+    for fam, tag, name, mode, chunk, count, (n, bw, bg), notes in rows:
+        f.rect(40, y, W - 80, 180, ms.FAM_BG[fam], "none", 8)
+        f.rect(40, y, 6, 180, ms.FAM_ACC[fam], "none", 3)
+        pill(f, 60, y + 34, tag, ms.FAM_ACC[fam])
+        f.text(60, y + 76, name, 15, weight=800)
+        f.text(290, y + 46, "HBM의 page", 12.5, color=MU)
+        for p in range(4):
+            px = 290 + p * 66
+            f.rect(px, y + 58, 60, 56, mr.BLUE if mode == "full" else KV_L, "none", 4)
+            if mode == "blk":
+                c = rnd.randint(0, 5)
+                f.rect(px + 4 + c * 8, y + 62, 14, 48, READ_C, "none", 2)
+            elif mode == "tok":
+                for _ in range(rnd.choice((1, 2, 2))):
+                    f.rect(px + 4 + rnd.random() * 50, y + 62, 3, 48, READ_C, "none", 1)
+        f.text(290, y + 140, "진한 칸 = 이번 스텝에 읽는 부분", 12, color=MU)
+        f.text(590, y + 50, chunk, 15, weight=800)
+        x = 590
+        for i in range(n):
+            f.rect(x, y + 72, bw, 30, READ_C, "none", 2 if bw > 6 else 1)
+            x += bw + bg
+        f.raw(f'<polygon points="{x + 22:.1f},{y + 87:.1f} {x + 2:.1f},{y + 73:.1f} {x + 2:.1f},{y + 101:.1f}" fill="{READ_C}"/>')
+        f.text(590, y + 130, count, 13.5, color=MU)
+        box(f, 1110, y + 56, 120, 64, [("SM", 15, 800, INK), ("공유 메모리", 12, 500, MU)], fill="#ffffff")
+        yy = y + 52
+        for t, mk, c in notes:
+            if mk:
+                marker(f, 1290, yy - 6, mk, MISS_C)
+            f.text(1316, yy, t, 14.5 if c == INK else 13.5, weight=700 if c == INK else 500, color=c)
+            yy += 40
+        y += 196
+    f.rect(40, 728, W - 80, 134, "#f6f7fb", "none", 10)
+    f.text(60, 760, "흩어진 읽기(random access)의 정의 = 두 성질", 16, weight=800)
+    f.text(60, 790, "④ 덩어리가 작음 → 시간 = 바이트 ÷ (대역폭 × η(덩어리 크기))", 14.5, weight=600)
+    f.text(60, 816, "⑨ 주소를 앞 op(top-k) 결과로 앎 → top-k가 끝난 뒤에 시작, 미리 읽기 불가", 14.5, weight=600)
+    f.text(60, 846, "확인할 것: 엔진의 page 크기(vLLM 기본 16토큰 · FlashMLA 64토큰) · K와 V를 따로 저장하는지(따로면 덩어리가 절반) · "
+                    "dense · sparse 커널이 실제로 내는 대역폭(ncu)", 13, color=MU)
+    mr.takeaway(f, 904, "full도 page 단위로 흩어져 있지만 덩어리가 커서 연속에 가까움 — '연속 vs 흩어짐' 대신 덩어리 크기(④)와 주소 시점(⑨)으로 나눠 붙임")
+    mr.save(f)
+
+
+# ------------------------------------------------------------------ o3 의견 3: 고르는 단위 b
+def o3():
+    T = 131072
+    d = st.D("dsa-v32", 1, T)
+    row, idx, budget = d["kv_row"], d["idx_row"], d["k"]
+    ref = T * row
+    f = mr.Fig("o3-granularity", W, 900)
+    mr.title(f, "의견 3 — 고르는 단위 b를 키우면 화살표 세 개가 같이 바뀜 (덩어리는 커지고, 색인 · top-k는 줄고, 고르는 위치는 거칠어짐)",
+             f"가정: DSA 차원(KV 1줄 {row} B · 색인 키 {idx} B) · 문맥 128K · 읽는 예산 {budget:,}토큰 고정 · 블록마다 색인 키 1개 · "
+             "% = Full MLA가 읽는 KV 대비")
+    PW = 540
+    for i, (b, lab) in enumerate(((1, "b = 1 · 토큰 단위 (DSA)"), (4, "b = 4 · QSA와 같은 블록 크기"), (64, "b = 64 · page 크기"))):
+        x = 40 + i * 570
+        panel(f, x, 120, PW, 590, "sparse", "Sparse", lab)
+        f.rect(x + 20, 172, PW - 40, 110, HBM_BG, "none", 8)
+        f.text(x + 34, 194, "HBM", 13, weight=800, color=MU)
+        chip(f, x + 34, 204, 190, 64, "색인 키", f"{T // b:,}개", mr.ORANGE)
+        chip(f, x + 300, 204, 210, 64, "KV cache", "128K줄", mr.BLUE)
+        f.rect(x + 20, 390, PW - 40, 130, SM_BG, "none", 8)
+        f.text(x + 34, 412, "SM", 13, weight=800, color=MU)
+        fi, fg = (T / b) * idx / ref, budget * row / ref
+        op_box(f, x + 34, 420, 140, 86, "색인 점수", [])
+        op_box(f, x + 196, 420, 140, 86, "top-k", [], None)
+        op_box(f, x + 358, 420, 152, 86, "골라 읽기", [])
+        f.text(x + 266, 488, f"후보 {T // b:,}개", 13, "middle", 700, PINK)
+        f.text(x + 434, 488, f"덩어리 {kb(b * row)}", 13, "middle", 700, READ_C)
+        dash_arrow(f, x + 176, 463, x + 194)
+        dash_arrow(f, x + 338, 463, x + 356)
+        arrow(f, x + 104, 270, x + 104, 416, READ_C, sw_of(fi))
+        f.text(x + 124, 330, p1(fi), 15, weight=800, color=READ_C)
+        f.text(x + 124, 350, "색인 키 전부", 12.5, color=MU)
+        arrow(f, x + 434, 270, x + 434, 416, READ_C, sw_of(fg))
+        f.text(x + 418, 330, p1(fg), 15, "end", 800, READ_C)
+        f.text(x + 418, 350, "고른 줄 (같음)", 12.5, "end", 500, MU)
+        yy = 560
+        for mk, t, c in ((2, f"색인 키 읽기 {p1(fi)}", READ_C), (7, f"top-k 후보 {T // b:,}개", PINK),
+                         (4, f"덩어리 {kb(b * row)} × {budget // b:,}개", READ_C)):
+            marker(f, x + 40, yy - 6, mk, MISS_C if mk != 2 else DONE_C)
+            f.text(x + 66, yy, t, 15, weight=800, color=c)
+            yy += 36
+        f.text(x + 24, yy + 10, f"고를 수 있는 위치 {budget // b:,}곳" + (" — 가장 세밀" if b == 1 else " — 블록 안 안 쓰는 토큰도 같이 읽음"),
+               13.5, weight=700, color=MU)
+    f.text(40, 754, "b가 page 크기이고 전부 고르면 = Full attention → 토큰 sparse와 full은 '고르는 단위 · 고르는 비율' 축의 양 끝", 15.5, weight=700)
+    f.text(40, 784, "시뮬레이터: sparse 층에 b 하나 → ② 색인 키 바이트 = 문맥 ÷ b × 색인 키 · ⑦ top-k 후보 = 문맥 ÷ b · ④ 덩어리 = b × KV 1줄 (→ η)", 14.5, weight=600)
+    f.text(40, 810, "정확도 쪽 대가(고를 수 있는 위치 수)는 시뮬레이터가 아니라 알고리즘 자료와 같이 봄", 13.5, color=MU)
+    mr.takeaway(f, 868, "b를 바꿔 돌리면 '블록을 키우면 HW 이득이 얼마인지'를 같은 시뮬레이터에서 바로 비교 가능 — 측정 값은 의견 2의 η 곡선과 top-k 시간 식(⑦)을 같이 씀")
+    mr.save(f)
+
+
 def show():
     d, ref, t = dsa_layer()
     print("DSA B1 128K (Full KV 대비):", {k: round(v / ref * 100, 3) for k, v in d.items()}, "합",
@@ -632,5 +823,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "print":
         show()
     else:
-        for g in (m1, m2, m3, m4, m5, m6, m7):
+        only = sys.argv[1:]
+        for g in (m1, m2, m3, m4, m5, m6, m7, o1, o2, o3):
+            if only and g.__name__ not in only:
+                continue
             g()
