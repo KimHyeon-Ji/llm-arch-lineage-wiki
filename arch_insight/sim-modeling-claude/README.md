@@ -6,8 +6,8 @@ roofline + HW/SW 오버헤드 구조는 그대로 두고, **KV 읽는 양 · 저
 > **먼저 읽을 것: [guide.md](guide.md) — 쉬운 정리 (그림 8장)**
 > 지금 시뮬레이터가 attention을 세는 방식 → sparse · hybrid에서 달라지는 것 → 동료 의견 3가지(저장량 ≠ 읽는 양 · 연속 vs 흩어진 읽기 · 토큰 vs 블록)를 개념 위주로. 아래 README 요약과 01 ~ 06은 코드 위치 · op 식까지 적은 자세한 버전
 >
-> **다음: [guide-dataflow.md](guide-dataflow.md) — 연산기 ↔ 메모리 데이터 이동 (그림 10장)**
-> HBM ↔ SM 화살표와 SM 안 계산(색인 점수 · top-k · 골라 읽기 · state 갱신)을 그림으로 보고, 화살표 · 상자마다 시뮬레이터에 넣을 모델링 포인트 9개로 정리. 동료 의견 3가지도 같은 그림 · 포인트 번호로 다시 설명 (8장)
+> **다음: [guide-dataflow.md](guide-dataflow.md) — GPU 데이터 이동으로 보는 모델링 (그림 14장)**
+> 작은 예제(과거 토큰 8개)로 Full · DSA의 코드 한 줄이 무엇을 읽고 쓰고 기다리는지 손으로 셈 → 실제 128K 수치 → 같은 알고리즘의 다른 구현(커널 합침 · split) → 바이트로 설명 안 되는 top-k · 골라 읽기 → Hybrid state → 값의 출처(구조 · 구현 · 측정) → 동료 의견 → 구현 순서와 판단 기준. 모델링 포인트 9개 · 모델별 비교는 끝의 참조표
 
 - 기준 시뮬레이터: `~/vLLMsim/LLMServingSim` `rebuttal-minimax-eagle3` 브랜치 + `~/vLLMsim/stage` (2026-12-02 확인)
 - 기준 모델 · 수치: [dataflow-claude](../dataflow-claude/README.md)의 yaml 장부 (커널별 HBM 읽기 · 쓰기)
