@@ -3,14 +3,17 @@
   <venv python> tools/make_sparse_frames.py [s0 s1 ...]   → figures/s*.svg · *.png
 
 s0-full       기준: Full — 저장 = 읽기 = T·r
-s1-store      저장량과 읽기량 구분 — roofline에는 읽기량만, 저장량은 메모리 모델로
+s1-store      저장량과 읽기량 구분 · 계산량도 T → k — roofline에는 읽고 계산하는 양만, 저장량은 메모리 모델로
 s2-scatter    연속 vs 흩어진 읽기 — 흩어진 분만 BW·η로 나눔
 s2b-eta       η 모델링 — 손해 = 덩어리 양 끝 칸 (칸 = 최소 읽기 단위 g) → (c + g)로 셈
 s3-block      블록 vs 토큰 — b가 색인 바이트 · 덩어리 크기를 바꿈
 s3b-block     b 하나가 바꾸는 곳 — 같은 8줄을 토큰 vs 블록으로 (칸 그림)
 s4-topk       top-k — max 밖에 더하는 새 항 (op를 나눠 더함)
 s4b-topk      top-k 시간을 정하는 것 — 행 수 (SM 칸 그림)
+s5-prefill    prefill — 같은 op 3개, 새 토큰이 T개라 색인 점수가 T²
+s5b-prefill   '새 토큰 수' 하나가 바꾸는 곳 — decode 1행 vs prefill 삼각형 (칸 그림)
 """
+import random
 import math
 import os
 import sys
@@ -91,8 +94,9 @@ def sparse_left(f, mode, hl_op=None):
              (572, 800, "골라 읽기", "tensor core BF16", TEAL)]
     if mode in ("others", "final"):
         boxes.append((836, 990, "합치기", "split일 때", mr.GREEN))
+    hls = hl_op if isinstance(hl_op, (tuple, list)) else (hl_op,)
     for i, (x0, x1, t, u, c) in enumerate(boxes):
-        op_card(f, x0, x1, t, u, c, hl=(hl_op == t), dashed=(t == "합치기"))
+        op_card(f, x0, x1, t, u, c, hl=(t in hls), dashed=(t == "합치기"))
         if i < len(boxes) - 1:
             rf.dash_arrow(f, x1 + 6, 482, boxes[i + 1][0] - 4)
     arrow(f, 185, 266, 185, 428, READ_C, 4 if blk else 9)
@@ -152,20 +156,21 @@ def s0():
 # ------------------------------------------------------------------ s1 저장량 vs 읽기량
 def s1():
     fu, ds = rf.full_terms(), rf.dsa_terms()
-    f = frame("s1-store", "Sparse ① 저장량 ≠ 읽기량 — roofline에는 읽기량만, 저장량은 배치 잡을 때만",
-              f"DSA · r_I = 색인 키 1개 {ds['ri']} B · k = 고르는 수 {ds['k']:,} · 숫자 = 128K")
+    t = ds["t1"] + ds["t2"] + ds["t3"]
+    f = frame("s1-store", "Sparse ① 저장량 ≠ 읽기량, 계산량도 T → k — roofline에는 읽고 계산하는 양만, 저장량은 따로",
+              f"DSA · r_I = 색인 키 1개 {ds['ri']} B · k = 고르는 수 {ds['k']:,} · 숫자 = 128K · 요청 1개")
     sparse_left(f, "store")
     f.raw(f'<rect x="60" y="158" width="930" height="116" rx="14" fill="none" stroke="{mr.GREEN}" stroke-width="2.6" stroke-dasharray="8 5"/>')
     tag(f, 986, 150, "저장 = 색인 키 전부 + KV 전부", mr.GREEN, "end", 13)
     tag(f, 204, 352, "T·r_I", READ_C)
     tag(f, 860, 352, "k·r", READ_C)
     formula(f, "t ≈ max(  B ÷ BW ,  F ÷ P  )",
-            [("읽기 B = T·r_I + k·r", READ_C, True),
-             ("= 색인 키 전부 + 고른 KV k줄", MU, False),
-             (f"128K: B = Full의 {ds['B'] / fu['M']:.0%},  M = Full의 {ds['M'] / fu['M']:.0%}", MU, False)],
-            ("저장량 M = T·(r + r_I)", "메모리 모델로만 → 배치 크기 · 선점 (roofline에는 안 들어감)"),
-            "새 항 없음 — B 자리에 읽기량, 저장량은 따로",
-            "Full은 B = M(숫자 하나), sparse는 B와 M을 따로 계산 — 둘 다 config만으로 가능")
+            [("읽기 B = T·r_I + k·r  (색인 키 전부 + 고른 KV)", READ_C, True),
+             ("계산 F = 색인 점수 T개 + 골라 읽기 k줄  (T → k)", rf.CMP_C, True),
+             (f"128K: 읽기 = Full의 {ds['B'] / fu['M']:.0%} · 시간 = Full의 {t / fu['tc']:.0%} (roofline)", MU, False)],
+            ("저장량 M = T·(r + r_I)", f"= Full의 {ds['M'] / fu['M']:.0%} · 메모리 모델로만 → 배치 크기 · 선점 (roofline에는 안 들어감)"),
+            "새 항 없음 — B · F에 고른 양, 저장량은 따로",
+            "Full MLA는 계산이 시간을 정해서 B만 줄이면 시간 그대로 — F도 T → k로 줄여야 sparse 효과가 보임")
     mr.save(f)
 
 
@@ -440,7 +445,105 @@ def s4b():
     mr.save(f)
 
 
-ALL = (s0, s1, s2, s2b, s3, s3b, s4, s4b)
+# ------------------------------------------------------------------ 칸 그림 공통 (linear도 씀)
+def hw_box(f, x0, x1, y, lines):
+    """HW 값 상자 — 기기 스펙에서 오는 값."""
+    f.rect(x0, y, x1 - x0, 30 + 26 * len(lines), "#f3f6fc", "none", 10)
+    f.text(x0 + 16, y + 24, "HW 값 (기기 스펙)", 13.5, weight=800, color=MU)
+    for i, t in enumerate(lines):
+        f.text(x0 + 16, y + 52 + 26 * i, t, 15, weight=800)
+
+
+def answer(f, x0, x1, y, t):
+    f.rect(x0, y, x1 - x0, 48, DONE_C, "none", 24)
+    f.text((x0 + x1) / 2, y + 30, t, 15.5, "middle", 800, "#ffffff")
+
+
+# ------------------------------------------------------------------ s5 prefill
+def s5():
+    pf = rf.dsa_prefill()
+    f = frame("s5-prefill", "Sparse ⑤ prefill — 같은 op 3개, 새 토큰이 T개라 색인 점수가 T²로 커짐",
+              "DSA · prompt 128K · 요청 1개 · 층 1개 · 시간 = 계산 항 roofline 예측 (prefill은 세 op 모두 계산이 정함)")
+    sparse_left(f, "store", hl_op=("색인 점수", "top-k"))
+    tag(f, 204, 352, "T·r_I (새 토큰 T개가 같이 씀)", READ_C)
+    tag(f, 860, 352, "토큰마다 k줄", READ_C)
+    tag(f, 185, 580, "점수 T × T/2개", MISS_C, "middle", 13)
+    tag(f, 436, 580, "행 T개", MISS_C, "middle", 13)
+    tag(f, 686, 580, "T × k줄", READ_C, "middle", 13)
+    formula(f, "t = t색인 + t top-k + t골라읽기",
+            [("F색인 = 2·H_I·d_I × (새 토큰 T × 앞 토큰 T/2)", rf.CMP_C, True),
+             ("top-k 행 수 = 새 토큰 T개 → 처리량 항 (3.4)", MISS_C, True),
+             ("F골라읽기 = 2·H·(d_qk + d_v) × (새 토큰 T × k)", rf.CMP_C, False),
+             (f"128K: 색인 {pf['ti'] * 1e3:.0f} ms · 골라 읽기 {pf['ta'] * 1e3:.0f} ms (Full {pf['tf'] * 1e3:.0f} ms)", MU, False)],
+            ("저장량 M = T·(r + r_I)  (decode와 같음)", "prefill이 끝나면 색인 키 · KV를 모두 남겨 decode가 씀"),
+            "새 항 없음 — '새 토큰 수'만 1 → T",
+            "prefill은 새 토큰이 T개라 색인 점수가 T²로 커짐 — 128K에서 골라 읽기 attention과 비슷한 크기")
+    mr.save(f)
+
+
+# ------------------------------------------------------------------ s5b '새 토큰 수' 하나 (점수 칸 그림)
+def s5b():
+    pf, cross = rf.dsa_prefill(), rf.dsa_cross()
+    f = mr.Fig("s5b-prefill", W, 760)
+    mr.title(f, "Sparse ⑤ 모델링 — '새 토큰 수' 하나: decode는 1개, prefill은 T개 → 색인 점수가 T개에서 T × T/2개로",
+             "칸 하나 = 색인 점수 1개 (새 토큰 × 앞 토큰 한 쌍) · 진한 칸 = 그 토큰이 고른 위치 · 숫자 = 128K · 요청 1개 · 층 1개")
+    # ---- 왼쪽: decode 1행 vs prefill 삼각형
+    card(f, 40, 1000, 116, 664, "무엇이 다른가", "새 토큰마다 decode와 같은 일 — 자기 앞 토큰 중에서 따로 고름")
+    x = 70
+    for lab, col in (("색인 점수", IDX_L), ("고른 위치 (k개)", READ_C)):
+        f.rect(x, 182, 18, 18, col, "none", 3)
+        f.text(x + 26, 197, lab, 14, color=MU)
+        x += 26 + mr.text_w(lab, 14) + 30
+    n, s, y0 = 16, 14, 252
+    rng = random.Random(7)
+    f.text(70, 236, "decode — 새 토큰 1개", 15.5, weight=800)
+    dsel = {2, 6, 11, 15}
+    for j in range(n):
+        f.rect(70 + j * s, y0, s - 2, s - 2, READ_C if j in dsel else IDX_L, "none", 2)
+    f.text(70, y0 + 48, "점수 T개 · 행 1개", 14, weight=700, color=MU)
+    f.text(70, y0 + 74, "시간: 색인 읽기(메모리) · top-k 지연", 14, weight=800, color=DONE_C)
+    px = 540
+    f.text(px, 236, "prefill — 새 토큰 T개 (행 하나 = 새 토큰 하나)", 15.5, weight=800)
+    for i in range(n):
+        pick = set(range(i + 1)) if i < 3 else set(rng.sample(range(i + 1), 3))
+        for j in range(i + 1):
+            f.rect(px + j * s, y0 + i * s, s - 2, s - 2, READ_C if j in pick else IDX_L, "none", 2)
+    f.text(px + n * s + 14, y0 + (n - 1) * s + 11, "← 맨 아래 행 = decode 1스텝", 13, weight=700, color=MU)
+    f.text(px, y0 + n * s + 26, "점수 T × T/2개 · 행 T개", 14, weight=700, color=MU)
+    f.text(px, y0 + n * s + 52, "시간: 계산 (색인 · 골라 읽기)", 14, weight=800, color=DONE_C)
+    f.line(60, 542, 980, 542, mr.GRID, 1.4)
+    f.text(70, 572, f"층 1개 계산 시간 (prompt 128K)", 14, weight=800)
+    sc, bx = 600 / pf["tf"], 200
+    f.text(70, 604, "Full MLA", 14, weight=700, color=MU)
+    f.rect(bx, 590, pf["tf"] * sc, 20, rf.CMP_C, "none", 3)
+    f.text(bx + pf["tf"] * sc + 10, 605, f"{pf['tf'] * 1e3:.0f} ms", 14, weight=800)
+    f.text(70, 640, "DSA", 14, weight=700, color=MU)
+    wi, wa = pf["ti"] * sc, pf["ta"] * sc
+    f.rect(bx, 626, wi, 20, IDX_C, "none", 3)
+    f.rect(bx + wi, 626, wa, 20, TEAL, "none", 3)
+    tot = pf["ti"] + pf["ta"]
+    f.text(bx + wi + wa + 10, 641, f"색인 {pf['ti'] * 1e3:.0f} + 골라 읽기 {pf['ta'] * 1e3:.0f} = {tot * 1e3:.0f} ms (Full의 {tot / pf['tf']:.0%})",
+           14, weight=800, color=DONE_C)
+    # ---- 오른쪽: 식에서
+    X0, X1 = 1040, 1720
+    card(f, X0, X1, 116, 664, "식에서")
+    f.text(X0 + 34, 200, "새 토큰 수가 들어가는 곳", 13.5, weight=800, color=MU)
+    for i, t in enumerate(("F색인 = 2·H_I·d_I × 새 토큰 수 × 평균 앞 토큰 수",
+                           "F골라읽기 = 2·H·(d_qk + d_v) × 새 토큰 수 × k",
+                           "top-k 행 수 = 새 토큰 수 × 요청 수")):
+        f.text(X0 + 34, 238 + i * 36, t, 16, weight=800)
+    f.rect(X0 + 20, 334, X1 - X0 - 40, 40, HL, HL_S, 8, 1.4)
+    f.text(X0 + 34, 360, "새 토큰 수: decode 1 · prefill T · 추측 디코딩 draft + 1", 16, weight=800)
+    f.text(X0 + 34, 404, "prefill은 행이 T개라 top-k는 처리량 항이 정함 (3.4)", 13.5, weight=600, color=MU)
+    f.text(X0 + 34, 430, f"색인은 T², 골라 읽기는 T·k에 비례 → 약 {cross / 1e4:.0f}만 토큰에서 같아짐", 13.5, weight=600, color=MU)
+    hw_box(f, X0 + 20, X1 - 20, 452, ["FP8 · BF16 tensor core 피크", "top-k 처리량 (측정, 3.4와 같은 값)"])
+    answer(f, X0, X1, 584, "새 항 없음 — 파라미터 '새 토큰 수' 하나")
+    mr.takeaway(f, 706, "prefill에서는 색인 점수가 T²로 커져 128K에서 골라 읽기 attention과 비슷해짐 — 문맥이 더 길면 색인이 더 큼",
+                "계산 항 roofline 예측 (색인 FP8 · 골라 읽기 BF16) · Full MLA prefill은 KV를 펼쳐 head별로 계산 (d_qk 192 · d_v 128)")
+    mr.save(f)
+
+
+ALL = (s0, s1, s2, s2b, s3, s3b, s4, s4b, s5, s5b)
 
 if __name__ == "__main__":
     only = sys.argv[1:]

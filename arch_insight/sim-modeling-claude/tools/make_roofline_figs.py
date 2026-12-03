@@ -1,10 +1,11 @@
-"""roofline 수식 정리(guide-roofline.md) 그림 — 1장 · 4.7 비교 (sparse = make_sparse_frames.py, linear = make_linear_frames.py).
+"""roofline 수식 정리(guide-roofline.md) 그림 — 1장 (sparse = make_sparse_frames.py, linear = make_linear_frames.py).
 
   <venv python> tools/make_roofline_figs.py [r1]   → figures/r*.svg · *.png
   <venv python> tools/make_roofline_figs.py print     본문 수치 출력
 
 r1-roofline       roofline 식 + 두 예 (계산 항이 큰 경우 · 메모리 항이 큰 경우)
-색 · 그리기 도구 · 수치 함수(full_terms · dsa_terms · dsa_layer)는 make_sparse_frames.py · make_linear_frames.py도 씀.
+색 · 그리기 도구 · 수치 함수(full_terms · dsa_terms · dsa_prefill · dsa_layer)는 make_sparse_frames.py ·
+make_linear_frames.py도 씀.
 수치는 sim_terms.py (dataflow-claude yaml 장부), 그림 틀은 dataflow-claude/report/make_report.py.
 """
 import math
@@ -91,6 +92,28 @@ def dsa_terms(T=T0):
                 B3=B3, F3=F3, t3=max(B3 / BW, F3 / P16), M=T * (r + ri), B=Bsum)
 
 
+def dsa_prefill(T=T0):
+    """prefill 1번 (요청 1개 · 층 1개 · causal) 계산 항 — 새 토큰 T개가 각자 앞 토큰을 봄.
+    색인 점수: 쌍 T²/2개 × 2·H_I·d_I (FP8) · 골라 읽기: 토큰마다 min(t, k)줄 × 2·H·(d_qk + d_v) (BF16, MQA 모드)
+    Full MLA prefill: KV를 펼쳐 head별 계산 (d_qk = d_nope + d_rope = 192 · d_v = 128), 쌍 T²/2개."""
+    d, m = st.D("dsa-v32", 1, T), st.D("mla-v31", 1, T)
+    k = d["k"]
+    pairs = T * T / 2
+    sel = k * T - k * k / 2 if T > k else pairs                  # Σ min(t, k)
+    Fi = 2 * d["n_I"] * d["d_I"] * pairs
+    Fa = 2 * d["n_h"] * (d["c_kv"] + d["d_rope"] + d["c_kv"]) * sel
+    Ff = 2 * m["n_h"] * (m["d_nope"] + m["d_rope"] + m["d_v"]) * pairs
+    return dict(T=T, Fi=Fi, Fa=Fa, Ff=Ff, ti=Fi / P8, ta=Fa / P16, tf=Ff / P16,
+                Ba=sel * d["kv_row"], tba=sel * d["kv_row"] / BW)
+
+
+def dsa_cross():
+    """prefill에서 색인 점수 시간 = 골라 읽기 시간이 되는 문맥 길이 (토큰)."""
+    d = st.D("dsa-v32", 1, T0)
+    per_tok = 2 * d["n_h"] * (d["c_kv"] + d["d_rope"] + d["c_kv"]) * d["k"] / P16   # 골라 읽기, 토큰당
+    return per_tok / (d["n_I"] * d["d_I"] / P8)                                     # 색인: T/2 쌍 × 2·H_I·d_I
+
+
 def kda_terms(T=T0):
     d = st.D("kda-k3", 1, T)
     S = d["state_b"] * d["n_h"] * d["d_k"] * d["d_v"]
@@ -167,7 +190,14 @@ def show():
     print("Full", {k: (round(v * 1e6, 2) if k in ("tm", "tc") else v) for k, v in fu.items()})
     print("GQA", {k: (round(v * 1e6, 2) if k in ("tm", "tc") else v) for k, v in gq.items()})
     print("DSA", {k: (round(v * 1e6, 3) if k.startswith("t") else v) for k, v in ds.items()},
-          "M/Full", round(ds["M"] / fu["M"], 3), "B/Full", round(ds["B"] / fu["M"], 3))
+          "M/Full", round(ds["M"] / fu["M"], 3), "B/Full", round(ds["B"] / fu["M"], 3),
+          "B식/Full", round((T0 * ds["ri"] + ds["k"] * ds["r"]) / fu["M"], 3))
+    t = ds["t1"] + ds["t2"] + ds["t3"]
+    print("DSA decode 시간 (op 합)", round(t * 1e6, 2), "us · Full의", round(t / fu["tc"], 3), "· Full ÷ DSA", round(fu["tc"] / t, 1))
+    pf = dsa_prefill()
+    print("DSA prefill 128K (ms): 색인", round(pf["ti"] * 1e3, 1), "골라 읽기", round(pf["ta"] * 1e3, 1),
+          "Full", round(pf["tf"] * 1e3, 1), "→ Full의", round((pf["ti"] + pf["ta"]) / pf["tf"], 3),
+          "· 골라 읽기 메모리", round(pf["tba"] * 1e3, 1), "· 색인 = 골라 읽기 문맥", round(dsa_cross()))
     print("KDA", kd)
 
 

@@ -6,8 +6,8 @@ l1-state      state S를 읽고 S를 씀 — B = 2S, M = S, 문맥 T가 식에�
 l1b-state     KV는 1줄만 쓰지만 state는 전부 다시 씀 — 읽기 S + 쓰기 S (칸 그림, HW 값 = 읽기 · 쓰기 대역폭)
 l2-shape      연산기 · 읽는 모양 — 일반 연산기, 큰 덩어리라 η ≈ 1
 l2b-shape     원소별 곱 · 더하기 · 64 KB 덩어리 (칸 그림, HW 값 = 일반 연산기 피크 · g)
-l5-prefill    prefill — chunk 단위 행렬 곱, decode와 다른 식
-l5b-prefill   chunk 경계 state 왕복과 chunk 크기 C (칸 그림, HW 값 = tensor core 피크 · 칩 안 메모리)
+l5-prefill    prefill — chunk(C토큰)씩 op 3개(준비 · 경계 state · 출력), op 사이 결과는 HBM을 거침
+l5b-prefill   chunk 경계 state 왕복 + op마다 시간 (칸 그림, HW 값 = tensor core 피크 · 칩 안 메모리)
 """
 import os
 import sys
@@ -41,10 +41,30 @@ def kda():
 
 
 def prefill(T=8192, C=64):
+    """prefill chunk 방식 op 3개 (fla chunk 구조) — 요청 1개 · 층 1개.
+    주요 텐서만 셈 (BF16): q · k · v · w · u · 새 v · o (토큰 · head마다 d개), 경계 state h = (T÷C)개 × S_h.
+    chunk 안 작은 행렬 A · gate는 뺌.
+      준비       읽기 k · v            쓰기 w · u      계산 C·(4d_k + 2d_v) + ⅔C²    (KKᵀ · 역행렬 · W · U)
+      경계 state 읽기 k · w · u         쓰기 새 v · h    계산 4·d_k·d_v               (V' = U − WSᵀ · S += KᵀV')
+      출력       읽기 q · k · 새 v · h  쓰기 o          계산 C·(2d_k + 2d_v) + 2·d_k·d_v (QKᵀ · O_intra · QS)
+    세 op 계산의 합 = sim_terms.chunk_flops_per_token_head."""
     k = kda()
-    F = T * k["H"] * st.chunk_flops_per_token_head(k["dk"], k["dv"], C)
-    hb = 2 * (T / C) * k["H"] * k["dk"] * k["dv"] * 2          # chunk 경계 state, BF16, 쓰기 + 읽기
-    return dict(T=T, C=C, F=F, hb=hb, tc=F / P16, tm=hb / BW)
+    H, dk, dv = k["H"], k["dk"], k["dv"]
+    th = T * H                                                  # 토큰 × head
+    vk, vv, h = 2 * dk, 2 * dv, 2 * dk * dv / C                 # 토큰 · head당 바이트 (h = 경계 state 몫)
+    spec = [("준비", 2 * vk + 2 * vv, 0, C * (4 * dk + 2 * dv) + 2 * C * C / 3),
+            ("경계 state", 2 * vk + 2 * vv, h, 4 * dk * dv),
+            ("출력", 2 * vk + 2 * vv, h, C * (2 * dk + 2 * dv) + 2 * dk * dv)]
+    ops = []
+    for name, b_act, b_h, fl in spec:
+        ops.append(dict(name=name, B=th * (b_act + b_h), Bh=th * b_h, F=th * fl,
+                        tm=th * (b_act + b_h) / BW, th=th * b_h / BW, tc=th * fl / P16))
+    F = sum(o["F"] for o in ops)
+    assert abs(F - th * st.chunk_flops_per_token_head(dk, dv, C)) < 1e-6 * F
+    hb = sum(o["Bh"] for o in ops)                              # 경계 state 쓰기 + 읽기
+    return dict(T=T, C=C, ops=ops, F=F, tc=F / P16, hb=hb, th=hb / BW,
+                tm=sum(o["tm"] for o in ops), t=sum(max(o["tm"], o["tc"]) for o in ops),
+                B=sum(o["B"] for o in ops))
 
 
 # ------------------------------------------------------------------ 왼쪽: linear 층 decode
@@ -104,45 +124,41 @@ def l2():
 # ------------------------------------------------------------------ l5 prefill
 def l5():
     p = prefill()
-    f = frame("l5-prefill", "Linear ③ prefill — 토큰을 chunk(64개)씩 묶어 행렬 곱으로 계산, decode와 다른 식",
-              f"KDA 층 · prompt {p['T'] // 1024}K · 요청 1개 · S_h = chunk 경계 state 1개 (BF16 가정, S의 절반) · 시간 = 예측")
-    data_card(f, 70, 168, 450, "q · k · v · 감쇠 · T토큰", mr.BLUE, 12, sel=tuple(range(12)))
-    data_card(f, 550, 168, 430, "chunk 경계 state · T÷C개", GREEN, 8, sel=tuple(range(8)), light=GREEN_L, dark="#7fd1ad")
-    op_card(f, 200, 760, "chunk scan · C토큰씩", "tensor core BF16", TEAL, hl=True)
-    op_card(f, 800, 990, "출력", "일반 연산기", GREEN)
-    rf.dash_arrow(f, 766, 482, 796)
-    arrow(f, 300, 266, 300, 428, READ_C, 8)
-    arrow(f, 680, 428, 680, 268, WRITE_C, 8)
-    arrow(f, 740, 266, 740, 428, READ_C, 8)
-    tag(f, 318, 352, "활성값 (T에 비례)", READ_C)
-    tag(f, 600, 300, "쓰기 · 읽기", MU, "end", 13)
-    formula(f, "t = max(  B_prefill ÷ BW ,  T·H·f_chunk ÷ P_BF16  )",
-            [("계산: chunk 안은 행렬 곱 → tensor core 피크", CMP_C, True),
-             ("f_chunk ≈ 6·d_k·d_v + C·(6d_k + 4d_v) + ⅔C²  (delta형)", MU, False),
-             ("바이트: 활성값 + chunk 경계 state (T÷C)·S_h × 2", READ_C, True),
-             (f"{p['T'] // 1024}K: 계산 {p['tc'] * 1e6:.0f} µs · chunk state 왕복 {p['tm'] * 1e6:.0f} µs", MU, False)],
-            ("저장량 M = S  (마지막 state만 남김)", "chunk 경계 state는 prefill 중에만 쓰고 버림"),
-            "prefill은 따로 — T에 비례 · tensor core",
-            "decode(2S ÷ BW, 일반 연산기)와 prefill(T에 비례, tensor core)은 식이 달라 op를 따로 둠")
+    f = frame("l5-prefill", "Linear ③ prefill — chunk(C토큰)씩 op 3개가 차례로 돎, op 사이 결과는 HBM을 거침",
+              f"KDA 층 · prompt {p['T'] // 1024}K · 요청 1개 · C = {p['C']} · 중간값 · 경계 state는 BF16 가정 · 시간 = 예측")
+    data_card(f, 70, 168, 270, "q · k · v · T토큰", mr.BLUE, 8, sel=tuple(range(8)))
+    data_card(f, 370, 168, 280, "중간값 w · u · 새 v", mr.ORANGE, 8, sel=tuple(range(8)), light="#fde3d6", dark="#f6b08f")
+    data_card(f, 680, 168, 300, "경계 state · T÷C개", GREEN, 8, sel=tuple(range(8)), light=GREEN_L, dark="#7fd1ad")
+    boxes = [(70, 330, "준비", False), (380, 640, "경계 state", True), (690, 990, "출력", False)]
+    for i, (x0, x1, t, hl) in enumerate(boxes):
+        op_card(f, x0, x1, t, "tensor core BF16", TEAL, hl=hl)
+        if i < len(boxes) - 1:
+            rf.dash_arrow(f, x1 + 6, 482, boxes[i + 1][0] - 4)
+    arrow(f, 150, 266, 150, 428, READ_C, 6)          # q · k · v → 준비
+    arrow(f, 300, 428, 410, 268, WRITE_C, 6)         # 준비 → 중간값
+    arrow(f, 510, 266, 510, 428, READ_C, 6)          # 중간값 → 경계 state
+    arrow(f, 610, 428, 720, 268, WRITE_C, 6)         # 경계 state → 경계 state 카드
+    arrow(f, 860, 266, 860, 428, READ_C, 6)          # 경계 state 카드 → 출력
+    tag(f, 162, 352, "k · v 읽기", READ_C, size=13)
+    tag(f, 372, 362, "w · u 쓰기", WRITE_C, size=13)
+    tag(f, 522, 330, "읽기", READ_C, size=13)
+    tag(f, 682, 362, "(T÷C)·S_h 쓰기", WRITE_C, size=13)
+    tag(f, 872, 330, "읽기", READ_C, size=13)
+    tag(f, 840, 580, "q · k · 새 v도 읽음", MU, "middle", 13)
+    formula(f, "t = t준비 + t경계 + t출력",
+            [("op마다 max( B_op ÷ BW , F_op ÷ P_tensor )", READ_C, True),
+             ("B_op = 활성값 + 중간값 + 경계 state (T÷C)·S_h", READ_C, True),
+             ("F = chunk 안 행렬 곱 (tensor core)", CMP_C, False),
+             (f"{p['T'] // 1024}K: 메모리 {p['tm'] * 1e6:.0f} µs vs 계산 {p['tc'] * 1e6:.0f} µs (op 셋 합)", MU, False)],
+            ("저장량 M = S  (마지막 state만 남김)", "중간값 · 경계 state는 prefill 중에만 쓰고 버림"),
+            "prefill은 op 3개 — T에 비례 · op마다 더함",
+            "decode(op 1개, 2S ÷ BW)와 prefill(op 3개, T에 비례)은 식이 달라 op를 따로 둠")
     mr.save(f)
 
 
 # ------------------------------------------------------------------ 블록 그림 공통
 LIGHT = "#eceef4"
-card = sf.card
-
-
-def hw_box(f, x0, x1, y, lines):
-    """HW 값 상자 — 기기 스펙에서 오는 값."""
-    f.rect(x0, y, x1 - x0, 30 + 26 * len(lines), "#f3f6fc", "none", 10)
-    f.text(x0 + 16, y + 24, "HW 값 (기기 스펙)", 13.5, weight=800, color=MU)
-    for i, t in enumerate(lines):
-        f.text(x0 + 16, y + 52 + 26 * i, t, 15, weight=800)
-
-
-def answer(f, x0, x1, y, t):
-    f.rect(x0, y, x1 - x0, 48, DONE_C, "none", 24)
-    f.text((x0 + x1) / 2, y + 30, t, 15.5, "middle", 800, "#ffffff")
+card, hw_box, answer = sf.card, sf.hw_box, sf.answer
 
 
 # ------------------------------------------------------------------ l1b 읽기 S + 쓰기 S
@@ -212,12 +228,12 @@ def l2b():
     f.text(80 + 4 * s, y0 + 8 * s + 22, "S", 14, "middle", 800, GREEN)
     f.text(206, y0 + 58, "× 감쇠", 15, weight=800)
     f.text(272, y0 + 60, "+", 22, "middle", 800)
-    for i in range(8):                                           # k ⊗ v (바깥곱)
+    for i in range(8):                                           # key ⊗ value (바깥곱)
         f.rect(300, y0 + i * s + 0.5, s - 1, s - 1, mr.ORANGE, "none", 1.5)
         f.rect(320 + i * s + 0.5, y0 - 18, s - 1, s - 1, mr.BLUE, "none", 1.5)
     grid(f, 320, y0, 8, s, "#cfd8f0")
-    f.text(306, y0 + 8 * s + 22, "k", 14, "middle", 800, mr.ORANGE)
-    f.text(372, y0 + 8 * s + 22, "k ⊗ v", 14, "middle", 800, mr.BLUE)
+    f.text(304, y0 + 8 * s + 22, "key", 14, "middle", 800, mr.ORANGE)
+    f.text(380, y0 + 8 * s + 22, "key ⊗ value", 14, "middle", 800, mr.BLUE)
     f.text(452, y0 + 60, "=", 22, "middle", 800)
     grid(f, 476, y0, 8, s, "#7fd1ad")
     f.text(476 + 4 * s, y0 + 8 * s + 22, "새 S", 14, "middle", 800, GREEN)
@@ -256,10 +272,10 @@ def l2b():
 # ------------------------------------------------------------------ l5b prefill chunk
 def l5b():
     p64, p128 = prefill(C=64), prefill(C=128)
-    f = mr.Fig("l5b-prefill", W, 640)
-    mr.title(f, "Linear ③ 모델링 — prefill은 chunk(C토큰)씩: chunk 안은 행렬 곱, chunk 경계마다 state를 HBM에 썼다 다시 읽음",
+    f = mr.Fig("l5b-prefill", W, 712)
+    mr.title(f, "Linear ③ 모델링 — op마다 roofline을 더함: chunk 경계 state 왕복에 op 사이 중간값까지 HBM을 오감",
              "칸 = 토큰 (그림용) · C = chunk 크기 (칩 안 메모리에 chunk 하나가 들어가는 크기, 보통 64) · S_h = chunk 경계 state 1개")
-    card(f, 40, 1000, 116, 548, "어떻게 계산하나")
+    card(f, 40, 1000, 116, 612, "어떻게 계산하나")
     w, h = 20, 26
 
     def row(y, nchunk, per, label):
@@ -284,24 +300,42 @@ def l5b():
             arrow(f, sx + 5, y + 90, sx + 5, y + 46, READ_C, 2)
         return len(xs)
 
-    row(206, 4, 8, "C토큰씩 (그림은 C = 8) → 경계마다 state 왕복")
-    row(356, 2, 16, "C를 2배로 → 왕복 절반 · chunk 안 행렬 곱은 커짐")
-    f.text(560, 206, "□ chunk 안 = 행렬 곱 (tensor core)", 13.5, weight=700, color=TEAL)
-    f.line(60, 488, 980, 488, mr.GRID, 1.4)
-    f.text(70, 518, f"8K · KDA:  C = 64 → 계산 {p64['tc'] * 1e6:.0f} µs · 왕복 {p64['tm'] * 1e6:.0f} µs   /   "
-                    f"C = 128 → 계산 {p128['tc'] * 1e6:.0f} µs · 왕복 {p128['tm'] * 1e6:.0f} µs", 14.5, weight=800, color=MU)
+    row(206, 4, 8, "C토큰씩 (그림은 C = 8) → 경계마다 state를 HBM에 썼다 다시 읽음")
+    f.text(980, 206, "□ chunk 안 = 행렬 곱 (tensor core)", 13.5, "end", 700, TEAL)
+    f.line(60, 344, 980, 344, mr.GRID, 1.4)
+    # op마다 시간 (8K · C = 64)
+    f.text(70, 376, f"op마다 시간 ({p64['T'] // 1024}K · KDA · C = {p64['C']})", 15.5, weight=800)
+    act_c, st_c = rf.MEM_C, "#7fd1ad"
+    mr.legend(f, [("메모리 — 활성값 · 중간값", act_c), ("메모리 — 경계 state", st_c), ("계산", CMP_C)], 430, 376, 22)
+    bx, sc = 210, 560 / max(o["tm"] for o in p64["ops"])
+    for i, o in enumerate(p64["ops"]):
+        y = 400 + i * 58
+        f.text(70, y + 26, o["name"], 14.5, weight=800)
+        wa, wh = (o["tm"] - o["th"]) * sc, o["th"] * sc
+        f.rect(bx, y + 4, wa, 20, act_c, "none", 3)
+        if wh:
+            f.rect(bx + wa, y + 4, wh, 20, st_c, "none", 3)
+        f.text(bx + wa + wh + 10, y + 20, f"{o['tm'] * 1e6:.0f} µs" + (f" (경계 state {o['th'] * 1e6:.0f})" if wh else ""),
+               13.5, weight=800, color=INK)
+        f.rect(bx, y + 28, o["tc"] * sc, 16, CMP_C, "none", 3)
+        f.text(bx + o["tc"] * sc + 10, y + 42, f"{o['tc'] * 1e6:.0f} µs", 13, weight=700, color=CMP_C)
+    f.text(70, 592, f"합: 메모리 {p64['tm'] * 1e6:.0f} µs (경계 state 왕복 {p64['th'] * 1e6:.0f}) vs 계산 {p64['tc'] * 1e6:.0f} µs"
+                    " → op 셋 모두 메모리가 정함", 14.5, weight=800, color=DONE_C)
     # ---- 오른쪽
     X0, X1 = 1040, 1720
-    card(f, X0, X1, 116, 548, "식에서")
-    f.text(X0 + 30, 202, "t = max( (활성값 + (T÷C)·2·S_h) ÷ BW ,", 16.5, weight=800)
-    f.text(X0 + 30, 230, "              T·H·f_chunk(C) ÷ P_tensor )", 16.5, weight=800)
-    f.text(X0 + 30, 260, "f_chunk(C) = 토큰 · head당 계산 — C가 크면 커짐", 13.5, weight=600, color=MU)
-    f.rect(X0 + 20, 278, X1 - X0 - 40, 40, HL, HL_S, 8, 1.4)
-    f.text(X0 + 30, 304, "C를 키우면 왕복 (T÷C)은 줄고 chunk 안 계산은 늘어남", 16, weight=800)
-    hw_box(f, X0 + 20, X1 - 20, 340, ["tensor core 피크", "칩 안 메모리 크기 → C의 상한"])
-    answer(f, X0, X1, 480, "decode와 다른 별도 op — T에 비례 · tensor core")
-    mr.takeaway(f, 596, "chunk 경계 state 왕복이 계산만큼 큼 — 칩 안 메모리가 C의 상한을 정하고, C를 키우면 왕복은 줄고 계산은 늘어남",
-                "KDA 층 · prompt 8K · 요청 1개 · S_h는 BF16 가정 (S의 절반) · 활성값 바이트는 빼고 비교")
+    card(f, X0, X1, 116, 612, "식에서")
+    f.text(X0 + 30, 204, "t = Σ max( B_op ÷ BW ,  F_op ÷ P_tensor )", 18, weight=800)
+    f.text(X0 + 30, 234, "op = 준비 · 경계 state · 출력 — 앞 op 결과를 기다려 더함 (3.4와 같음)", 13.5, weight=600, color=MU)
+    f.rect(X0 + 20, 254, X1 - X0 - 40, 40, HL, HL_S, 8, 1.4)
+    f.text(X0 + 30, 280, "B_op = 활성값 + 중간값 + 경계 state (T÷C)·S_h", 16, weight=800)
+    f.text(X0 + 30, 324, "C를 키우면 경계 state 왕복은 줄고 chunk 안 계산은 늘어남", 13.5, weight=600, color=MU)
+    f.text(X0 + 30, 350, f"C 64 → 128: 왕복 {p64['th'] * 1e6:.0f} → {p128['th'] * 1e6:.0f} µs · 계산 {p64['tc'] * 1e6:.0f} → "
+                         f"{p128['tc'] * 1e6:.0f} µs", 13.5, weight=600, color=MU)
+    hw_box(f, X0 + 20, X1 - 20, 374, ["tensor core 피크", "칩 안 메모리 크기 → C의 상한"])
+    answer(f, X0, X1, 536, "decode와 다른 op 3개 — op 사이 중간값도 바이트로 셈")
+    ratio = (p64["B"] - p64["hb"]) / p64["hb"]
+    mr.takeaway(f, 660, f"op를 나눠 세면 활성값 · 중간값이 경계 state 왕복보다 {ratio:.0f}배 큼 — prefill도 메모리가 시간을 정함",
+                "KDA 층 · prompt 8K · 요청 1개 · BF16 · 주요 텐서만 셈 (chunk 안 작은 행렬 · gate는 뺌)")
     mr.save(f)
 
 
