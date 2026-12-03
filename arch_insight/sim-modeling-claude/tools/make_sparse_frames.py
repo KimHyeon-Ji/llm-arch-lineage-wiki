@@ -157,7 +157,7 @@ def s0():
 def s1():
     fu, ds = rf.full_terms(), rf.dsa_terms()
     t = ds["t1"] + ds["t2"] + ds["t3"]
-    f = frame("s1-store", "Sparse ① 저장량 ≠ 읽기량, 계산량도 T → k — roofline에는 읽고 계산하는 양만, 저장량은 따로",
+    f = frame("s1-store", "Sparse ① 저장량 ≠ 읽기량 — roofline에는 읽기량, 저장량은 배치 잡을 때만",
               f"DSA · r_I = 색인 키 1개 {ds['ri']} B · k = 고르는 수 {ds['k']:,} · 숫자 = 128K · 요청 1개")
     sparse_left(f, "store")
     f.raw(f'<rect x="60" y="158" width="930" height="116" rx="14" fill="none" stroke="{mr.GREEN}" stroke-width="2.6" stroke-dasharray="8 5"/>')
@@ -170,7 +170,7 @@ def s1():
              (f"128K: 읽기 = Full의 {ds['B'] / fu['M']:.0%} · 시간 = Full의 {t / fu['tc']:.0%} (roofline)", MU, False)],
             ("저장량 M = T·(r + r_I)", f"= Full의 {ds['M'] / fu['M']:.0%} · 메모리 모델로만 → 배치 크기 · 선점 (roofline에는 안 들어감)"),
             "새 항 없음 — B · F에 고른 양, 저장량은 따로",
-            "Full MLA는 계산이 시간을 정해서 B만 줄이면 시간 그대로 — F도 T → k로 줄여야 sparse 효과가 보임")
+            "Full은 숫자 하나로 시간 · 배치를 같이 셈, sparse는 읽기량(시간)과 저장량(배치)을 따로 만듦")
     mr.save(f)
 
 
