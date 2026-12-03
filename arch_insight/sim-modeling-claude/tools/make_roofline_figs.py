@@ -1,29 +1,64 @@
 """roofline 수식 정리(guide-roofline.md) 그림 — 1장 · 4.7 비교 (sparse = make_sparse_frames.py, linear = make_linear_frames.py).
 
-  <venv python> tools/make_roofline_figs.py [r1 r8 ...]   → figures/r*.svg · *.png
-  <venv python> tools/make_roofline_figs.py print          본문 수치 출력
+  <venv python> tools/make_roofline_figs.py [r1]   → figures/r*.svg · *.png
+  <venv python> tools/make_roofline_figs.py print     본문 수치 출력
 
 r1-roofline       roofline 식 + 두 예 (계산 항이 큰 경우 · 메모리 항이 큰 경우)
-r9-scaling        문맥 T에 따른 층 1개 이동량 (Full · DSA · KDA)
-수치 함수(full_terms · dsa_terms · kda_terms)와 그리기 도구는 make_sparse_frames.py · make_linear_frames.py도 씀
+색 · 그리기 도구 · 수치 함수(full_terms · dsa_terms · dsa_layer)는 make_sparse_frames.py · make_linear_frames.py도 씀.
+수치는 sim_terms.py (dataflow-claude yaml 장부), 그림 틀은 dataflow-claude/report/make_report.py.
 """
+import math
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "dataflow-claude", "report"))
 
-import make_dataflow_figs as df   # noqa: E402  (그리기 도구 · 수치 경로 재사용)
+import sim_terms as st      # noqa: E402  (dataflow tools 경로도 여기서 잡힘)
+import make_report as mr    # noqa: E402
 
-st, mr, ms, gf = df.st, df.mr, df.ms, df.gf
-W, INK, MU = df.W, df.INK, df.MU
-READ_C, WRITE_C, KV_L, PINK, TEAL = df.READ_C, df.WRITE_C, df.KV_L, df.PINK, df.TEAL
-HBM_BG, SM_BG, DONE_C, MISS_C = df.HBM_BG, df.SM_BG, df.DONE_C, df.MISS_C
-arrow, box, chip, band, kb = df.arrow, df.box, df.chip, df.band, df.kb
-HW = df.HW
+mr.FIG = os.path.join(HERE, "..", "figures")       # 저장 위치만 이 폴더로
+W = 1760                                            # dataflow-claude 보고서 그림과 같은 폭
+INK, MU = mr.INK, mr.MUTED
+READ_C, WRITE_C = "#2f4b8c", "#7d93cf"
+KV_L = "#d6e6f8"
+PINK, TEAL = "#e87ba4", "#0e7490"
+DONE_C, MISS_C = "#1f4fa3", "#b42318"          # roofline이 세는 것 / 못 세는 것 표시
+HBM_BG, SM_BG = "#f3f4f7", "#eef3f8"
+DASH = "#8a90a2"
+HW = st.M("dsa-v32")["map"]["hw"]
 BW, P16, P8, PV = HW["hbm_bw"], HW["peak"]["bf16"], HW["peak"]["fp8"], HW["peak"]["vec"]
 MEM_C, CMP_C = "#2f4b8c", "#e07b39"
 T0 = 131072
+
+
+# ------------------------------------------------------------------ 그리기 도구
+def arrow(f, x1, y1, x2, y2, color=mr.AXIS, sw=2.2):
+    """굵기에 맞춘 화살촉."""
+    a = math.atan2(y2 - y1, x2 - x1)
+    hl = 10 + sw * 1.1
+    bx, by = x2 - hl * 0.8 * math.cos(a), y2 - hl * 0.8 * math.sin(a)
+    f.line(x1, y1, bx, by, color, sw)
+    p = [(x2, y2), (x2 - hl * math.cos(a - 0.45), y2 - hl * math.sin(a - 0.45)),
+         (x2 - hl * math.cos(a + 0.45), y2 - hl * math.sin(a + 0.45))]
+    f.raw('<polygon points="' + " ".join(f"{px:.1f},{py:.1f}" for px, py in p) + f'" fill="{color}"/>')
+
+
+def dash_arrow(f, x1, y, x2, color=DASH):
+    """점선 화살표 — op 사이 순서."""
+    f.raw(f'<line x1="{x1:.1f}" y1="{y:.1f}" x2="{x2 - 10:.1f}" y2="{y:.1f}" stroke="{color}" '
+          f'stroke-width="1.6" stroke-dasharray="5 4"/>')
+    f.raw(f'<polygon points="{x2:.1f},{y:.1f} {x2 - 11:.1f},{y - 6:.1f} {x2 - 11:.1f},{y + 6:.1f}" fill="{color}"/>')
+
+
+def marker(f, x, y, n, color):
+    f.raw(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="15" fill="{color}"/>')
+    f.text(x, y + 6, str(n), 16, "middle", 800, "#ffffff")
+
+
+def kb(v):
+    return f"{v:,.0f} B" if v < 1000 else f"{v / 1000:.3g} KB" if v < 1e6 else f"{v / 1e6:.3g} MB"
 
 
 # ------------------------------------------------------------------ 수치
@@ -63,6 +98,25 @@ def kda_terms(T=T0):
     B = o["state_r"] + o["state_w"] + o["conv_r"] + o["conv_w"]
     F = 7 * d["n_h"] * d["d_k"] * d["d_v"]
     return dict(S=S, B=B, F=F, H=d["n_h"], dk=d["d_k"], dv=d["d_v"])
+
+
+def dsa_layer(B=1, T=T0):
+    """DSA 층 1개의 op별 바이트 (요청별 데이터 + 중간값) · Full KV 읽기 기준값 · top-k 예측 시간."""
+    _, _, ops = st.layer_types("dsa-v32", B, T)[0]
+    by = {o["name"]: o["bytes"] for o in ops}
+    ref = st.ops_layer("mla-v31", B, T)["kv_stream"]
+    g = lambda nm, k: by.get(nm, {}).get(k, 0)   # noqa: E731
+    names = [o["name"] for o in ops]
+    n_idx = next(n for n in names if n.startswith("색인 점수"))
+    n_att = next(n for n in names if n.startswith("골라 읽기"))
+    n_cmb = next((n for n in names if n.startswith("split")), None)
+    d = dict(idx_r=g(n_idx, "idx_r"), score_w=g(n_idx, "select_w"), score_r=g("top-k", "select_r"),
+             pos_w=g("top-k", "select_w"), pos_r=g(n_att, "select_r"), gather=g(n_att, "kv_gather"),
+             split_w=g(n_cmb, "split_w") if n_cmb else 0, split_r=g(n_cmb, "split_r") if n_cmb else 0,
+             new=g("KV · 색인 키 쓰기", "kv_w") + g("KV · 색인 키 쓰기", "idx_w"))
+    topk = next(o for o in ops if o["kind"] == "topk")
+    t_topk, _ = st.op_time_us(topk, HW)
+    return d, ref, t_topk
 
 
 def us(t):
@@ -108,46 +162,6 @@ def r1():
     mr.save(f)
 
 
-# ------------------------------------------------------------------ r9 문맥에 따른 이동량
-def r9():
-    f = mr.Fig("r9-scaling", W, 670)
-    mr.title(f, "문맥이 길어질 때 층 하나가 옮기는 양 — Full은 가파른 직선, Sparse는 완만한 직선, Linear는 평평",
-             "층 1개 · 요청 1개 · decode 1스텝 · 읽기 + 쓰기 (가중치 · split 부분합 제외) · 세로축 MB")
-    X0, Y0, PW, PH = 130, 520, 1300, 380
-    Tmax, Ymax = 131072, 90e6
-    xs = [int(Tmax * i / 64) for i in range(1, 65)]
-
-    def ser(fn):
-        return [(t, fn(t)) for t in xs]
-
-    full = ser(lambda t: full_terms(t)["B"])
-    dsa = ser(lambda t: dsa_terms(t)["B"])
-    kda = ser(lambda t: kda_terms(t)["B"])
-    for v in range(0, 91, 15):
-        y = Y0 - PH * v * 1e6 / Ymax
-        f.line(X0, y, X0 + PW, y, mr.GRID, 1)
-        f.text(X0 - 12, y + 5, f"{v}", 13, "end", color=MU)
-    for t in (0, 32768, 65536, 98304, 131072):
-        x = X0 + PW * t / Tmax
-        f.text(x, Y0 + 28, f"{t // 1024}K", 13, "middle", color=MU)
-    f.text(X0 + PW / 2, Y0 + 56, "문맥 T (토큰)", 14, "middle", 700, MU)
-    for pts, c, lab in ((full, mr.BLUE, "Full MLA 층"), (dsa, TEAL, "DSA 층"), (kda, mr.GREEN, "KDA 층 (linear)")):
-        d = " ".join(f"{X0 + PW * t / Tmax:.1f},{Y0 - PH * v / Ymax:.1f}" for t, v in [(0, pts[0][1] if c == mr.GREEN else 0)] + pts)
-        f.raw(f'<polyline points="{d}" fill="none" stroke="{c}" stroke-width="4"/>')
-        t, v = pts[-1]
-        f.text(X0 + PW + 12, Y0 - PH * v / Ymax + 5, f"{lab}  {v / 1e6:.0f} MB", 15, weight=800, color=c)
-    for a, b, lab in ((full, kda, "Full = KDA"), (dsa, kda, "DSA = KDA")):
-        for (t1, v1), (t2, v2) in zip(a, b):
-            if v1 >= v2:
-                x, y = X0 + PW * t1 / Tmax, Y0 - PH * v1 / Ymax
-                f.raw(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6" fill="#fff" stroke="{INK}" stroke-width="2"/>')
-                full_lab = lab.startswith("Full")
-                f.text(x + (-16 if full_lab else 14), y - 14, f"{lab} ≈ {t1 / 1000:.0f}K", 14, "end" if full_lab else "start", 800)
-                break
-    mr.takeaway(f, 646, "Full: B = T·r (기울기 r) · Sparse: B ≈ T·r_I + k·r (기울기 r_I, 약 5분의 1) · Linear: B = 2S (기울기 0)")
-    mr.save(f)
-
-
 def show():
     fu, gq, ds, kd = full_terms(), gqa_terms(), dsa_terms(), kda_terms()
     print("Full", {k: (round(v * 1e6, 2) if k in ("tm", "tc") else v) for k, v in fu.items()})
@@ -157,7 +171,7 @@ def show():
     print("KDA", kd)
 
 
-ALL = (r1, r9)
+ALL = (r1,)
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "print":

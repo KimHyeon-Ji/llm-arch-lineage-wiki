@@ -5,11 +5,13 @@
 s0-full       기준: Full — 저장 = 읽기 = T·r
 s1-store      저장량과 읽기량 구분 — roofline에는 읽기량만, 저장량은 메모리 모델로
 s2-scatter    연속 vs 흩어진 읽기 — 흩어진 분만 BW·η로 나눔
+s2b-eta       η 모델링 — 손해 = 덩어리 양 끝 칸 (칸 = 최소 읽기 단위 g) → (c + g)로 셈
 s3-block      블록 vs 토큰 — b가 색인 바이트 · 덩어리 크기를 바꿈
+s3b-block     b 하나가 바꾸는 곳 — 같은 8줄을 토큰 vs 블록으로 (칸 그림)
 s4-topk       top-k — max 밖에 더하는 새 항 (op를 나눠 더함)
-s5-others     그 밖의 요소 — 중간값 · split · SM 채움 · 커널 수
-s6-final      완성된 식
+s4b-topk      top-k 시간을 정하는 것 — 행 수 (SM 칸 그림)
 """
+import math
 import os
 import sys
 
@@ -18,7 +20,7 @@ sys.path.insert(0, HERE)
 
 import make_roofline_figs as rf   # noqa: E402
 
-df, st, mr, ms = rf.df, rf.st, rf.mr, rf.ms
+st, mr = rf.st, rf.mr
 W, INK, MU = rf.W, rf.INK, rf.MU
 READ_C, KV_L, PINK, TEAL = rf.READ_C, rf.KV_L, rf.PINK, rf.TEAL
 HBM_BG, SM_BG, DONE_C, MISS_C = rf.HBM_BG, rf.SM_BG, rf.DONE_C, rf.MISS_C
@@ -92,7 +94,7 @@ def sparse_left(f, mode, hl_op=None):
     for i, (x0, x1, t, u, c) in enumerate(boxes):
         op_card(f, x0, x1, t, u, c, hl=(hl_op == t), dashed=(t == "합치기"))
         if i < len(boxes) - 1:
-            df.dash_arrow(f, x1 + 6, 482, boxes[i + 1][0] - 4)
+            rf.dash_arrow(f, x1 + 6, 482, boxes[i + 1][0] - 4)
     arrow(f, 185, 266, 185, 428, READ_C, 4 if blk else 9)
     if blk:
         arrow(f, 690, 266, 690, 428, READ_C, 6)
@@ -185,6 +187,91 @@ def s2():
     mr.save(f)
 
 
+# ------------------------------------------------------------------ s2b 손해 = 덩어리 양 끝 칸 → (c + g)로 셈
+NEED_C, WASTE_C, IDLE_C = READ_C, "#f2a7a0", "#eceef4"     # 필요한 바이트 · 같이 가져와 버리는 바이트 · 안 읽음
+
+
+def cell_row(f, x0, y, n, w, h, chunks):
+    """메모리 칸 줄 — 칸 하나 = g. chunks = [(시작 칸, 길이 칸)] (소수 = 칸 중간)."""
+    f.rect(x0, y, n * w, h, IDLE_C, "none", 4)
+    for s, c in chunks:
+        a, b = math.floor(s), math.ceil(s + c)
+        f.rect(x0 + a * w, y, (b - a) * w, h, WASTE_C, "none", 0)
+        f.rect(x0 + s * w, y, c * w, h, NEED_C, "none", 0)
+    for i in range(1, n):
+        f.line(x0 + i * w, y, x0 + i * w, y + h, "#ffffff", 2.4)
+
+
+def s2b():
+    f = mr.Fig("s2b-eta", W, 664)
+    mr.title(f, "Sparse ② 모델링 — 손해 = 덩어리마다 양 끝 칸을 통째로 가져오는 것 → 가져오는 바이트를 (c + g)로 셈",
+             "칸 하나 = g (메모리가 한 번에 읽어 오는 최소 크기 · GPU 32 B · SSD 4 KB) · c = 덩어리 크기 (한 번에 이어 읽는 크기)")
+    # ---- 왼쪽: 무슨 손해인가
+    f.rect(40, 116, 960, 464, "#ffffff", "#dfe2ec", 14, 1.6)
+    pw = mr.text_w("무슨 손해인가", 13) + 22
+    f.rect(60, 134, pw, 26, DONE_C, "none", 13)
+    f.text(60 + pw / 2, 152, "무슨 손해인가", 13, "middle", 800, "#ffffff")
+    f.text(72 + pw, 153, "메모리는 칸(g) 단위로만 읽어 옴 — 덩어리가 칸 중간에서 시작 · 끝나도 그 칸을 통째로", 15, weight=700)
+    x = 70
+    for lab, col in (("필요한 바이트", NEED_C), ("같이 가져와서 버리는 바이트", WASTE_C), ("안 읽음", IDLE_C)):
+        f.rect(x, 182, 18, 18, col, "#c9ccd6" if col == IDLE_C else "none", 3, 1)
+        f.text(x + 26, 197, lab, 14, color=MU)
+        x += 26 + mr.text_w(lab, 14) + 30
+    n, w, h = 28, 30.7, 40
+    rows = [("연속 읽기 (Full · 색인 키)", "아주 긴 덩어리 1개 → 버리는 끝자락은 무시할 만함", [(0.5, 27.0)]),
+            ("토큰 단위로 흩어짐 (DSA)", "덩어리마다 양 끝 칸 → 평균 g만큼 더 가져옴", [(1.4, 3.3), (10.7, 3.3), (19.6, 3.3)]),
+            ("블록 단위로 흩어짐 (3.3)", "같은 바이트를 큰 덩어리로 → 끝자락 수가 줄어듦", [(7.6, 9.9)])]
+    for k, (name, note, chunks) in enumerate(rows):
+        y = 242 + k * 122
+        f.text(70, y, name, 15.5, weight=800)
+        f.text(70 + n * w, y, note, 13.5, "end", 700, MISS_C if k == 1 else MU)
+        cell_row(f, 70, y + 14, n, w, h, chunks)
+        if k == 1:                                      # 덩어리 하나 = c + 양 끝 자투리
+            s0, c0 = chunks[0]
+            xa, xb, yb = 70 + math.floor(s0) * w, 70 + math.ceil(s0 + c0) * w, y + 14 + h + 8
+            f.line(xa + 1, yb, xa + 1, yb + 7, MISS_C, 1.8)
+            f.line(xa + 1, yb + 7, xb - 1, yb + 7, MISS_C, 1.8)
+            f.line(xb - 1, yb, xb - 1, yb + 7, MISS_C, 1.8)
+            f.text(xb + 10, yb + 12, "가져오는 칸 = c + 양 끝 자투리 (자투리 합은 평균 g)", 13, weight=800, color=MISS_C)
+    # ---- 오른쪽: 어떻게 반영하나
+    X0, X1 = 1040, 1720
+    f.rect(X0, 116, X1 - X0, 464, "#ffffff", "#dfe2ec", 14, 1.6)
+    pw = mr.text_w("어떻게 반영하나", 13) + 22
+    f.rect(X0 + 20, 134, pw, 26, DONE_C, "none", 13)
+    f.text(X0 + 20 + pw / 2, 152, "어떻게 반영하나", 13, "middle", 800, "#ffffff")
+
+    def pill(y, t, note):
+        w_ = mr.text_w(t, 13) + 20
+        f.rect(X0 + 24, y - 18, w_, 24, "#e8eefb", "none", 12)
+        f.text(X0 + 24 + w_ / 2, y - 1, t, 13, "middle", 800, DONE_C)
+        f.text(X0 + 36 + w_, y, note, 13.5, weight=600, color=MU)
+
+    pill(200, "① 간단히", "숫자 하나 · 덩어리 크기 · 기기와 무관")
+    f.text(X0 + 34, 242, "흩어진 바이트 ÷ (BW · η)", 18, weight=800)
+    f.text(X0 + 34, 270, "버리는 몫을 따로 안 세고 η 하나로 뭉뚱그림", 13.5, weight=600, color=MU)
+    f.line(X0 + 24, 294, X1 - 24, 294, mr.GRID, 1.4)
+    pill(328, "② 최소 읽기 단위", "기기 스펙 g 하나")
+    f.rect(X0 + 22, 348, X1 - X0 - 44, 38, HL, HL_S, 8, 1.4)
+    f.text(X0 + 34, 374, "덩어리 하나 = c + g 바이트로 셈   →   η = c ÷ (c + g)", 17.5, weight=800)
+    sc = 380 / 4752                                         # 바이트 → px (두 줄 같은 축)
+    for i, (dev, g) in enumerate((("GPU · g 32 B", 32), ("SSD · g 4 KB", 4096))):
+        y = 412 + i * 48
+        f.text(X0 + 34, y + 21, dev, 14.5, weight=800)
+        bx = X0 + 160
+        f.rect(bx, y, 656 * sc, 30, NEED_C, "none", 3)
+        f.text(bx + 656 * sc / 2, y + 20, "c 656 B", 12, "middle", 800, "#ffffff")
+        f.rect(bx + 656 * sc, y, max(g * sc, 3), 30, WASTE_C, "none", 3)
+        if g > 1000:
+            f.text(bx + 656 * sc + g * sc / 2, y + 20, "g 4 KB를 더 가져옴", 12.5, "middle", 800, MISS_C)
+        f.text(bx + 656 * sc + max(g * sc, 3) + 14, y + 21, f"η {656 / (656 + g):.2f}", 15, weight=800,
+               color=MISS_C if g > 1000 else DONE_C)
+    f.rect(X0, 514, X1 - X0, 50, DONE_C, "none", 25)
+    f.text((X0 + X1) / 2, 545, "새 항 없음 — 가져오는 바이트를 (c + g)로 세는 것뿐", 16, "middle", 800, "#ffffff")
+    mr.takeaway(f, 626, "덩어리(c)가 칸(g)보다 훨씬 크면 손해가 거의 없음 — GPU의 DSA 1줄(656 B)은 5%, 칸이 큰 SSD는 7배를 가져옴",
+                "같은 바이트라도 덩어리를 키우면(블록 단위) 끝자락 수가 줄어 손해가 작아짐")
+    mr.save(f)
+
+
 # ------------------------------------------------------------------ s3 블록 vs 토큰
 def s3():
     f = frame("s3-block", "Sparse ③ 블록 vs 토큰 — b가 색인 바이트를 줄이고 덩어리를 키움 (KV 바이트는 그대로)",
@@ -199,6 +286,80 @@ def s3():
             ("저장량 M = T·r + (T ÷ b)·r_I", "색인 키 저장도 b분의 1"),
             "새 항 없음 — 파라미터 b가 바이트와 η를 같이 바꿈",
             "b = 1 토큰 단위(DSA) · b = 4 QSA · b = page 크기에 전부 고르면 Full — 같은 식에서 b만 바꿔 비교")
+    mr.save(f)
+
+
+# ------------------------------------------------------------------ s3b b 하나가 바꾸는 곳 (블록 그림)
+IDX_C, IDX_L = "#f6b08f", "#fde3d6"
+
+
+def s3b():
+    f = mr.Fig("s3b-block", W, 652)
+    mr.title(f, "Sparse ③ 모델링 — b 하나가 세 곳을 같이 바꿈: 색인 키 수 · top-k 후보 · 덩어리 크기 (KV 읽기 바이트는 그대로)",
+             "칸 하나 = 토큰 1개 · b = 고르는 단위의 토큰 수 (그림은 b = 4) · 읽는 예산은 둘 다 8줄로 같음")
+    # ---- 왼쪽: 같은 8줄을 토큰으로 vs 블록으로
+    f.rect(40, 116, 960, 436, "#ffffff", "#dfe2ec", 14, 1.6)
+    pw = mr.text_w("무엇이 바뀌나", 13) + 22
+    f.rect(60, 134, pw, 26, DONE_C, "none", 13)
+    f.text(60 + pw / 2, 152, "무엇이 바뀌나", 13, "middle", 800, "#ffffff")
+    f.text(72 + pw, 153, "같은 예산(8줄)을 토큰 하나씩 고를 때 vs 4토큰 블록으로 고를 때", 15, weight=700)
+    x = 70
+    for lab, col in (("읽는 색인 키", IDX_C), ("고른 KV 줄", READ_C), ("안 읽는 KV 줄", "#eceef4")):
+        f.rect(x, 180, 18, 18, col, "#c9ccd6" if col == "#eceef4" else "none", 3, 1)
+        f.text(x + 26, 195, lab, 14, color=MU)
+        x += 26 + mr.text_w(lab, 14) + 30
+    n, w, h, cx = 32, 24, 28, 186
+
+    def cells(y, k, fill_fn, outline_blocks=0):
+        for i in range(k):
+            f.rect(cx + i * w + 1, y, w - 2, h, fill_fn(i), "none", 3)
+        if outline_blocks:
+            for bi in range(k // outline_blocks):
+                f.raw(f'<rect x="{cx + bi * outline_blocks * w - 1.5:.1f}" y="{y - 3}" width="{outline_blocks * w + 3:.1f}" '
+                      f'height="{h + 6}" rx="5" fill="none" stroke="#8a90a2" stroke-width="1.4"/>')
+
+    tok_sel = (1, 5, 6, 11, 17, 22, 26, 30)
+    blk_sel = (1, 5)
+    groups = [("토큰 단위 (b = 1)", 32, lambda i: READ_C if i in tok_sel else "#eceef4", 0,
+               "색인 키 T개 · top-k 후보 T개 · 1줄(r)씩 8번 따로 읽음", MU),
+              ("블록 단위 (b = 4)", 8, lambda i: READ_C if i // 4 in blk_sel else "#eceef4", 4,
+               "색인 키 T/4개 · top-k 후보 T/4개 · 4줄(4r)씩 2번 이어 읽음 — 같은 8줄", DONE_C)]
+    for g, (name, nkey, kv_fill, ob, note, ncol) in enumerate(groups):
+        y = 232 + g * 158
+        f.text(70, y, name, 15.5, weight=800)
+        f.text(70, y + 38, "색인 키", 13.5, weight=700, color=MU)
+        cells(y + 18, nkey, lambda i: IDX_C)
+        if nkey < n:
+            f.text(cx + nkey * w + 12, y + 38, f"← 키 수 4분의 1", 13.5, weight=800, color=DONE_C)
+        f.text(70, y + 80, "KV", 13.5, weight=700, color=MU)
+        cells(y + 60, n, kv_fill, ob)
+        f.text(70, y + 118, note, 13.5, weight=700, color=ncol)
+    # ---- 오른쪽: 식에서 바뀌는 곳
+    X0, X1 = 1040, 1720
+    f.rect(X0, 116, X1 - X0, 436, "#ffffff", "#dfe2ec", 14, 1.6)
+    pw = mr.text_w("식에서 바뀌는 곳", 13) + 22
+    f.rect(X0 + 20, 134, pw, 26, DONE_C, "none", 13)
+    f.text(X0 + 20 + pw / 2, 152, "식에서 바뀌는 곳", 13, "middle", 800, "#ffffff")
+    c1, c2, c3 = X0 + 34, X0 + 176, X0 + 430
+    f.text(c1, 198, "무엇", 13, weight=700, color=MU)
+    f.text(c2, 198, "토큰 → 블록", 13, weight=700, color=MU)
+    f.text(c3, 198, "효과", 13, weight=700, color=MU)
+    rows = [("색인 바이트", "T·r_I → (T÷b)·r_I", "b분의 1", True, INK),
+            ("top-k 후보", "T → T÷b", "top-k 시간 ↓ (3.4)", True, INK),
+            ("덩어리", "r → b·r", "η 0.95 → 0.99 (GPU)", True, INK),
+            ("KV 읽기", "k·r → k·r", "그대로", False, INK),
+            ("고르는 위치", "k곳 → k÷b곳", "정확도 (시뮬레이터 밖)", False, MU)]
+    for i, (a, b, c, hl, col) in enumerate(rows):
+        y = 240 + i * 50
+        if hl:
+            f.rect(X0 + 20, y - 26, X1 - X0 - 40, 40, HL, HL_S, 8, 1.4)
+        f.text(c1, y, a, 15, weight=800, color=col)
+        f.text(c2, y, b, 16, weight=800, color=col)
+        f.text(c3, y, c, 14, weight=700, color=MU if not hl else DONE_C)
+    f.rect(X0, 484, X1 - X0, 50, DONE_C, "none", 25)
+    f.text((X0 + X1) / 2, 515, "새 항 없음 — 파라미터 b 하나", 16, "middle", 800, "#ffffff")
+    mr.takeaway(f, 600, "128K · DSA 차원에서 b = 4면 색인 읽기 17.3 → 4.3 MB인데 η는 0.95 → 0.99 — GPU에서 블록의 이득은 대부분 색인 · top-k 쪽",
+                "블록 키 1개가 토큰 키(132 B)와 같은 크기라고 가정 · 실제 블록 키 크기는 모델마다 다름 (QSA는 256 B)")
     mr.save(f)
 
 
@@ -220,47 +381,66 @@ def s4():
     mr.save(f)
 
 
-# ------------------------------------------------------------------ s5 그 밖의 요소
-def s5():
-    d, ref, _ = df.dsa_layer()
-    f = frame("s5-others", "Sparse ⑤ 그 밖의 요소 — 바이트를 더하거나, 계수를 곱하거나, op를 하나 더 더함",
-              "번호 = 오른쪽 식의 줄 · 숫자 = 128K · 요청 1개")
-    sparse_left(f, "others")
-    for x in (318, 554):
-        df.marker(f, x, 458, 1, MISS_C)
-    df.marker(f, 913, 420, 2, MISS_C)
-    df.marker(f, 70, 578, 3, MISS_C)
-    f.text(94, 584, "일하는 SM 수 = 행 수에 따라", 14, weight=700, color=MISS_C)
-    df.marker(f, 420, 578, 4, MISS_C)
-    f.text(444, 584, "op 4개 → 시작 비용 4번", 14, weight=700, color=MISS_C)
-    formula(f, "t = Σ op마다 max( B ÷ BW_eff , F ÷ P )",
-            [("① 중간값(점수 · 위치) → 각 op의 B에 더함", INK, True),
-             (f"② split 부분합 → + 2·B부분 ÷ BW ({kb(d['split_w'])}씩)", INK, True),
-             ("③ SM 채움 → BW_eff = BW · min(1, 행 수 ÷ 필요 행 수)", INK, True),
-             ("④ op 수 → + n_op · t고정", INK, True)],
-            ("저장량 M = T·(r + r_I)  (그대로)", "중간값 · 부분합은 잠깐 쓰고 버려서 저장량에 안 들어감"),
-            "② ④만 새 항 · ① 바이트 추가 · ③ 계수",
-            "모두 같은 틀 안 — B에 더하기 · 대역폭에 계수 곱하기 · op 하나 더 더하기")
+# ------------------------------------------------------------------ s4b top-k: 행 수가 시간을 정함 (SM 칸 그림)
+def card(f, x0, x1, y0, y1, pill, title=None):
+    f.rect(x0, y0, x1 - x0, y1 - y0, "#ffffff", "#dfe2ec", 14, 1.6)
+    pw = mr.text_w(pill, 13) + 22
+    f.rect(x0 + 20, y0 + 18, pw, 26, DONE_C, "none", 13)
+    f.text(x0 + 20 + pw / 2, y0 + 36, pill, 13, "middle", 800, "#ffffff")
+    if title:
+        f.text(x0 + 32 + pw, y0 + 37, title, 15, weight=700)
+
+
+def sm_grid(f, x0, y0, busy, color, cols=22, rows=6, s=17, gap=2):
+    for i in range(cols * rows):
+        r_, c_ = divmod(i, cols)
+        f.rect(x0 + c_ * (s + gap), y0 + r_ * (s + gap), s, s, color if i < busy else "#eceef4", "none", 3)
+
+
+def s4b():
+    ds = rf.dsa_terms()
+    f = mr.Fig("s4b-topk", W, 610)
+    mr.title(f, "Sparse ④ 모델링 — top-k 시간은 바이트가 아니라 '행' 수가 정함: 행이 적으면 지연, 많으면 처리량",
+             "행 = 따로 처리할 수 있는 일 = 요청 수 (× 고르는 그룹 수) · 칸 하나 = SM 1개 (H200 132개) · 숫자 = 128K")
+    # ---- 왼쪽: 무엇이 시간을 정하나
+    card(f, 40, 1000, 116, 524, "무엇이 시간을 정하나", "한 행(점수 T개)은 여러 번 훑고 단계마다 맞춰야 해서 SM 몇 개로만 처리됨")
+    for x0, head, busy, l1, l2 in ((70, "요청 1개 → 행 1개", 4, "SM 4개만 일하고 나머지는 놂", "시간 = 행 하나를 끝까지 처리하는 지연"),
+                                   (540, "요청 64개 → 행 64개", 132, "행이 많아 SM이 다 참", "시간 = 행 수 × 후보 수 ÷ 처리량")):
+        f.text(x0, 200, head, 15.5, weight=800)
+        sm_grid(f, x0, 214, busy, PINK)
+        f.text(x0, 358, l1, 13.5, weight=700, color=MU)
+        f.text(x0, 384, l2, 14.5, weight=800, color=DONE_C)
+    f.line(60, 408, 980, 408, mr.GRID, 1.4)
+    f.text(70, 436, "식으로 세면 vs 실제", 14, weight=800)
+    sc = 540 / 15e-6
+    for i, (lab, t, col, note) in enumerate((("식 (점수 읽기 · 위치 쓰기 ÷ BW)", ds["t2"], READ_C, f"{ds['t2'] * 1e6:.1f} µs"),
+                                             ("참고 측정 (요청 1개 · 후보 T/4)", 15e-6, PINK, "≈ 15 µs"))):
+        y = 452 + i * 34
+        f.text(70, y + 18, lab, 13, weight=700, color=MU)
+        f.rect(310, y + 2, max(t * sc, 3), 22, col, "none", 3)
+        f.text(310 + max(t * sc, 3) + 10, y + 19, note, 14, weight=800, color=col)
+    # ---- 오른쪽: 식에서
+    X0, X1 = 1040, 1720
+    card(f, X0, X1, 116, 524, "식에서")
+    f.text(X0 + 34, 196, "op를 나눠 더함", 13.5, weight=800, color=MU)
+    x = X0 + 34
+    for t, w, col in (("색인 점수", 180, TEAL), ("top-k", 110, PINK), ("골라 읽기", 180, TEAL)):
+        f.rect(x, 210, w, 32, col, "none", 6)
+        f.text(x + w / 2, 231, t, 13.5, "middle", 800, "#ffffff")
+        x += w + 8
+    f.text(X0 + 34, 270, "앞 op 결과(점수 · 위치)를 기다려야 다음 op 시작 → 시간은 더함", 13.5, weight=600, color=MU)
+    f.text(X0 + 34, 314, "t = t색인 + t top-k + t골라읽기", 18, weight=800)
+    f.rect(X0 + 20, 338, X1 - X0 - 40, 40, HL, HL_S, 8, 1.4)
+    f.text(X0 + 34, 364, "t top-k = max( 행 하나 지연 ,  행 수 × 후보 수 ÷ 처리량 )", 16.5, weight=800)
+    f.text(X0 + 34, 406, "두 값은 top-k 커널을 행 수 · 후보 수를 바꿔 재서 얻음", 13.5, weight=600, color=MU)
+    f.text(X0 + 34, 430, "후보 수 = T (토큰 단위) 또는 T ÷ b (블록 단위, 3.3)", 13.5, weight=600, color=MU)
+    f.rect(X0, 456, X1 - X0, 50, DONE_C, "none", 25)
+    f.text((X0 + X1) / 2, 487, "새 항 — max 밖에 더하는 측정 식", 16, "middle", 800, "#ffffff")
+    mr.takeaway(f, 570, "요청이 적을 때 top-k는 바이트가 아니라 '행 하나 지연'이 정함 — 후보가 더 적은 조건의 측정인데도 식의 100배 넘게 걸림")
     mr.save(f)
 
 
-# ------------------------------------------------------------------ s6 완성된 식
-def s6():
-    f = frame("s6-final", "Sparse 완성 — Full 식에서 출발해 ① ~ ⑤를 차례로 얹은 식",
-              "DSA · decode 1스텝 · 층 1개 · 요청 B개면 바이트 · 행 수에 B를 곱함")
-    sparse_left(f, "final")
-    formula(f, "t_sparse = t색인 + t top-k + t골라읽기 + t합치기",
-            [("t색인 = max( (T÷b)·r_I ÷ BW_eff , F색인 ÷ P_FP8 )", READ_C, False),
-             ("t top-k = 측정 식 (행 수, 후보 T÷b)", MISS_C, False),
-             ("t골라읽기 = max( k·r ÷ (BW_eff·η(b·r)) , F ÷ P )", READ_C, False),
-             ("t합치기 = 2·B부분 ÷ BW (split) · + n_op · t고정", INK, False)],
-            ("저장량 M = T·r + (T ÷ b)·r_I", "메모리 모델 → 배치 크기 · 선점 (roofline과 따로)"),
-            "config: B · M · F · b · 행 수  /  측정: η · top-k · t고정",
-            "Full의 max(T·r ÷ BW, F ÷ P)에 '읽기량 · η · b · top-k 항 · 부가 항'을 차례로 얹은 것")
-    mr.save(f)
-
-
-ALL = (s0, s1, s2, s3, s4, s5, s6)
+ALL = (s0, s1, s2, s2b, s3, s3b, s4, s4b)
 
 if __name__ == "__main__":
     only = sys.argv[1:]
