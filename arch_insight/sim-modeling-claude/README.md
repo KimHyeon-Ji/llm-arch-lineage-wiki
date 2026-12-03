@@ -3,8 +3,8 @@
 LLMServingSim(ServeTwin)의 attention 비용을 sparse · hybrid 구조에 맞게 자세히 쪼개는 방안 정리.
 roofline + HW/SW 오버헤드 구조는 그대로 두고, **KV 읽는 양 · 저장량 · 색인 · top-k · gather · state 갱신**을 op 단위로 나눠 계산하는 것이 목표.
 
-> **먼저 읽을 것: [guide-roofline.md](guide-roofline.md) — roofline 수식으로 보는 sparse · linear attention (가장 짧은 버전, 그림 11장)**
-> roofline 식 → Full → Sparse(저장량 vs 읽는 양 · 연속 vs 흩어진 읽기 · 블록 vs 토큰 · 그 밖의 갈래) → Linear(공통 op + 종류별 손잡이 5개)에서 식의 어디가 바뀌는지만
+> **먼저 읽을 것: [guide-roofline.md](guide-roofline.md) — roofline 수식으로 보는 sparse · linear attention (가장 짧은 버전, 그림 16장)**
+> roofline 식 → Full → Sparse(저장량 vs 읽는 양 · 연속 vs 흩어진 읽기 · 블록 vs 토큰 · 그 밖의 갈래) → Linear(지금 근사 → state 읽기 · 쓰기 → 읽는 모양 · 연산기 → 종류별 손잡이 → 그 밖의 요소 → prefill)를 같은 틀(실제 연산 ↔ roofline 식) 그림으로, 식의 어디가 바뀌는지만
 >
 > **개념 정리: [guide.md](guide.md) — 쉬운 정리 (그림 8장)**
 > 지금 시뮬레이터가 attention을 세는 방식 → sparse · hybrid에서 달라지는 것 → 동료 의견 3가지(저장량 ≠ 읽는 양 · 연속 vs 흩어진 읽기 · 토큰 vs 블록)를 개념 위주로. 아래 README 요약과 01 ~ 06은 코드 위치 · op 식까지 적은 자세한 버전

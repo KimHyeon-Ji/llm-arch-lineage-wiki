@@ -148,58 +148,110 @@ t = max( B ÷ BW ,  F ÷ P ) + t_고정
 
 ---
 
-## 4. Linear attention
+## 4. Linear attention — 같은 틀에서 하나씩 바꾸기
 
-### 4.1 식 — state S를 읽고 S를 씀
+### 4.0 지금 시뮬레이터
 
-```text
-B_read  = S,   B_write = S
-F       ≈ c · H · d_k · d_v        (c ≈ 5 더하기형 · 7 delta형, 추정)
-t       = max( 2S ÷ BW ,  F ÷ P_일반연산기 )   →  사실상 2S ÷ BW
-M       = S                          (문맥 T가 없음)
-```
+![지금 시뮬레이터](figures/l0-now.png)
 
-![linear](figures/r8-linear.png)
+- **지금 하는 일:** linear 층을 따로 모델링하지 않고, full 층과 같은 모양의 attention이 최근 몇 줄만 읽는 것으로 대신 셈 (Kimi-K3 설정은 128줄, Qwen 계열 설정은 4줄)
+- **그래서 읽기는:** 창 128줄 × r = 147 KB만 들어감 — 실제로 state를 읽고 쓰는 양(13 MB)의 88분의 1
+- **저장량도 0:** 메모리 모델의 '요청당 고정' 칸(`request_state_bytes`)이 0 → 요청을 실제보다 많이 받아들이고 선점을 늦게 판단
+- 아래 그림은 이 근사를 linear 층이 실제로 하는 일로 하나씩 바꿈 (sparse와 같은 틀, 바뀐 곳은 노란색)
 
-- 1바이트당 계산 1회 미만 → 항상 메모리 항이 시간을 정함
-- KDA: S = 96 × 128 × 128 × 4 B = 6.3 MB → 스텝마다 12.6 MB 이동
-- 지금 시뮬레이터는 이 층을 '짧은 창 attention'으로 대신 셈 → 2S와 M = S가 빠짐 → **state 갱신 op 하나 + 메모리 모델의 요청당 고정 칸 S**를 넣으면 됨
+### 4.1 state를 읽고 같은 크기로 다시 씀
 
-### 4.2 문맥이 길어지면
+![state 읽기 · 쓰기](figures/l1-state.png)
+
+- **state란:** linear 층은 KV cache 대신 요청마다 고정 크기 행렬을 하나 둠 — head마다 d_k × d_v (KDA: 96 × 128 × 128 × 4 B = 6.3 MB)
+- **매 스텝 하는 일:** state 전부를 읽어 → 감쇠를 곱하고 새 토큰의 k ⊗ v를 더한 뒤 → 같은 크기로 다시 씀 → 이동 `B = 2S`
+- **KV와 다른 점:** KV는 새 줄 하나만 쓰지만, state는 전부 다시 씀 → 쓰기 항이 읽기만큼 큼
+- **문맥 T가 식에 없음:** 2K든 128K든 같은 시간 · 같은 저장량
+- **저장량 `M = S` (+ conv state):** 메모리 모델의 '요청당 고정' 칸에 넣음 (토큰당 칸이 아님)
+- **예측 (요청 1개 · 층 1개):** 메모리 2.7 µs vs 계산 0.16 µs → 메모리 항이 정함
+
+### 4.2 읽는 모양 · 연산기
+
+![읽는 모양 · 연산기](figures/l2-shape.png)
+
+- **읽는 모양:** state는 head마다 64 KB를 이어서 읽음 → 덩어리가 커서 η ≈ 1 → sparse 3.2의 흩어진 읽기 걱정이 거의 없음
+- **연산기:** 계산이 행렬 곱이 아니라 원소마다 곱 · 더하기 몇 번 → tensor core가 아닌 일반 연산기(67 TFLOPS, tensor core BF16의 7%)에서 돎
+- **그래도 메모리 항:** 1바이트당 계산 0.9회로, 일반 연산기 기준 경계(약 14회)보다 훨씬 작음
+- **시뮬레이터:** op의 연산기를 '일반 연산기'로 지정만 하면 됨 — 지금은 피크가 tensor core 값 하나라 계산 항이 15배쯤 작게 나오지만, 메모리 항이 커서 결과 영향은 작음
+- 새 항 없음
+
+### 4.3 종류별 손잡이
+
+![종류별 손잡이](figures/l3-knobs.png)
+
+- **같은 틀:** RetNet · Mamba2 · GLA · GDN · KDA는 모두 "state를 줄이고(감쇠) 새 값을 더함(갱신)" — 같은 op에 손잡이 값만 다름
+- **① state 모양 · 정밀도 (가장 중요):** S = H × d_k × d_v × 바이트 → 저장량과 이동량을 바로 정함. FP32 → BF16이면 둘 다 절반
+- **② 갱신 규칙:** 더하기형은 원소마다 계산 약 5회, delta rule(GDN · KDA)은 S·k를 먼저 계산해 약 7회 (추정) → decode는 어차피 메모리 항이라 차이가 작음
+- **③ 감쇠 단위:** 채널마다 다른 감쇠(KDA · GLA)를 쓰면 감쇠 값을 만드는 투영 가중치가 따로 생김 (KDA의 f_a · f_b)
+- **④ 짧은 합성곱:** 최근 (K − 1)토큰 값을 conv state로 보관 → 작은 읽기 · 쓰기가 더해짐
+
+| 종류 | 대표 | ① state 모양 | ② 갱신 | ③ 감쇠 | ④ 합성곱 |
+|---|---|---|---|---|---|
+| RetNet | RetNet | H × d_k × d_v | 더하기 | 고정 스칼라 | 없음 |
+| Mamba2 | Mamba2 | H × N × P | 더하기 | head마다 스칼라 | 있음 |
+| GLA | GLA | H × d_k × d_v | 더하기 | 채널마다 | 선택 |
+| Gated DeltaNet | Qwen3.6 · Qwen3.8의 GDN 층 | 48 × 128 × 128 × 4 B = 3.1 MB | delta | head마다 스칼라 | 있음 |
+| KDA | Kimi K3의 KDA 층 | 96 × 128 × 128 × 4 B = 6.3 MB | delta | 채널마다 | 있음 |
+| Mamba1 | Mamba · Jamba | d_inner × 16 | 원소별 | 채널마다 (exp) | 있음 |
+
+- → 종류마다 op를 따로 짤 필요 없음 — state 갱신 op 하나에 위 표의 값만 넣으면 됨
+
+### 4.4 그 밖의 요소
+
+![그 밖의 요소](figures/l4-others.png)
+
+- **① SM 채움:** 따로 처리할 수 있는 일(행) = 요청 × head (KDA 96) → 요청 1개도 SM 132개 중 상당수를 채움. sparse의 top-k처럼 요청이 적을 때 크게 틀리지 않음
+- **② op 수:** 짧은 합성곱 · state 갱신 · gate 정규화 (+ 투영) → `n_op · t고정`
+- **③ snapshot:** prefix cache로 이어 쓰려면 위치마다 state를 따로 저장해야 함 (KV처럼 토큰 단위로 자를 수 없음) → 저장량 `+= S × snapshot 수`. 추측 디코딩 검증은 보통 draft 위치마다 state를 써 둠 → 쓰기 `× (draft + 1)`
+- **④ 섞인 배치:** 식에 T가 없어 요청마다 같은 값 → 대표 길이 하나로 계산해도 됨 (sparse의 min(T, k) 문제가 없음)
+
+### 4.5 prefill
+
+![prefill](figures/l5-prefill.png)
+
+- **방식이 다름:** prefill은 토큰을 한 번에 많이 처리 → chunk(64토큰)씩 묶어 chunk 안은 행렬 곱, chunk 사이는 state로 넘김
+- **계산 항:** 행렬 곱이라 tensor core를 씀 → `F = T·H·f_chunk`, T에 비례. delta rule은 chunk 안에서 삼각 행렬을 푸는 계산이 더 들어가 더하기형의 약 1.9배 (d_k = d_v = 128, chunk 64 기준)
+- **바이트:** q · k · v · 감쇠 활성값(T에 비례) + chunk 경계 state를 chunk마다 쓰고 다시 읽음 (fla 구현 기준, S_h = BF16 state 1개)
+- **8K 예측 (요청 1개 · 층 1개):** 계산 145 µs vs chunk state 왕복 168 µs → 둘 다 큼 → decode(2S ÷ BW)와 전혀 다른 식이라 prefill op를 따로 둠
+- **끝나면:** 마지막 state 하나만 남김 → 저장량은 decode와 같은 S
+
+### 4.6 완성 + hybrid 모델 전체
+
+![완성](figures/l6-final.png)
+
+- **hybrid 한 스텝:** linear 층 식(decode)과 attention 층 식(3.6 sparse 또는 Full)을 층 수만큼 더함 — KDA + DSA = KDA 69층 + DSA 24층, GDN + QSA = GDN 36층 + QSA 12층
+- **저장량:** linear 층은 요청당 고정 칸, attention 층은 토큰당 칸 → 메모리 모델의 두 칸 (sparse 3.1과 같은 두 칸)
+- **값 출처:** config로 계산 = S · c · conv · 층 수 / 측정 = BW_eff · t고정 · prefill 커널 효율
+- **핵심:** 지금 근사(짧은 창 attention, 저장 0)를 'state 갱신 op 하나 + 요청당 고정 칸'으로 바꾸는 것
+
+### 4.7 Full · Sparse · Linear 비교 — 문맥이 길어지면
 
 ![문맥에 따른 이동량](figures/r9-scaling.png)
 
-- Full은 기울기 r, Sparse는 기울기 약 r_I(Full의 5분의 1), Linear는 기울기 0
-- 128K에서 층 하나가 옮기는 양: Full 86 MB · DSA 20 MB · KDA 13 MB
+- 층 하나가 옮기는 양: Full은 기울기 r, Sparse는 기울기 약 r_I(Full의 5분의 1), Linear는 기울기 0
+- 128K에서 층 하나: Full 86 MB · DSA 20 MB · KDA 13 MB → 문맥이 약 20K보다 길면 linear 층이 Full 층보다 적게 옮김
 
-### 4.3 종류를 나눠 구현하기 — 공통 op 하나 + 손잡이 5개
+### 4.8 검토 — 이 표현이 맞나 (1차)
 
-![linear 손잡이](figures/r10-linear-knobs.png)
+| 표현 | 맞다고 보는 이유 | 주의할 점 · 확인할 것 |
+|---|---|---|
+| 이동 B = 2S | decode 커널이 state를 읽고 갱신해서 제자리에 다시 씀 | 엔진이 state를 BF16으로 두면 S가 절반 → 엔진 설정 확인 |
+| 저장 M = S (요청당 고정) | state 크기는 문맥과 무관 | prefix cache · 추측 디코딩의 snapshot은 따로 더해야 함 |
+| η ≈ 1 | head마다 64 KB를 이어서 읽음 | state 배치(layout)가 head 순서가 아니면 확인 |
+| 일반 연산기 · 메모리 항 | 1바이트당 0.9회 ≪ 경계 14회 | 요청 수가 늘어도 바이트 · 계산이 같이 늘어 비율은 같음 → 항상 메모리 항 |
+| 갱신 규칙별 계산 5 / 7회 | 원소마다 곱 · 더하기 수를 셈 | 추정값 — decode 결과에는 영향이 작음 |
+| SM 채움 | 행 = 요청 × head가 넉넉 | head 수가 적은 모델(GDN은 v head 48)은 요청 1 ~ 2개에서 확인 |
+| prefill 식 | chunk scan = 행렬 곱 + chunk state 왕복 | chunk state 정밀도 · 커널 구현(fla 등)에 따라 바이트가 달라짐 → 측정 |
+| 섞인 배치 = × B | 식에 T가 없음 | — |
 
-```text
-t_state = max( (2S + conv) ÷ BW ,  c · H·d_k·d_v ÷ P_일반연산기 )
-M      += S + conv
-prefill : F = T · H · f_chunk(d_k, d_v, C, 갱신 규칙)    ← decode와 다른 식 (tensor core)
-```
-
-| 종류 | 대표 | ② 갱신 | ③ 감쇠 | ① state 모양 | ④ 합성곱 | ⑤ prefill |
-|---|---|---|---|---|---|---|
-| RetNet | RetNet | 더하기 | 고정 스칼라 | H × d_k × d_v | 없음 | 더하기형 chunk |
-| Mamba2 | Mamba2 | 더하기 | head마다 스칼라 | H × N × P | 있음 | 더하기형 chunk |
-| GLA | GLA | 더하기 | 채널마다 | H × d_k × d_v | 선택 | 더하기형 chunk |
-| Gated DeltaNet | Qwen3.6 · Qwen3.8의 GDN 층 | delta | head마다 스칼라 | 48 × 128 × 128 × 4 B = 3.1 MB | 있음 | delta형 chunk (약 1.9배) |
-| KDA | Kimi K3의 KDA 층 | delta | 채널마다 | 96 × 128 × 128 × 4 B = 6.3 MB | 있음 | delta형 chunk |
-| Mamba1 | Mamba · Jamba | 원소별 | 채널마다 (exp) | d_inner × 16 | 있음 | scan |
-
-- **decode:** 종류가 달라도 시간 ≈ 2S ÷ BW → 종류 차이는 주로 ① S 크기로 드러남
-- **추가 가중치:** ③ 감쇠를 채널마다 두면 감쇠 투영 가중치가 생김 (KDA)
-- **prefill:** ② 갱신 규칙이 chunk 계산량을 바꿈 (delta형이 더하기형의 약 1.9배, d_k = d_v = 128 · chunk 64 기준)
-- 종류마다 op를 따로 짤 필요 없이, state 갱신 op 하나에 위 표의 값만 넣으면 됨
-
-### 4.4 그 밖에
-
-- **섞는 비율:** hybrid 모델 전체 = `L_lin · 2S ÷ BW + L_attn · t_attn` (GDN + QSA = 36 : 12층, KDA + DSA = 69 : 24층)
-- **이어 쓰기 지점 (prefix cache · 추측 디코딩):** state를 위치마다 저장(snapshot) → `M += S × snapshot 수`, 추측 디코딩 검증은 `쓰기 += S × (draft 수 + 1)`
+- **1차 결론:** decode의 state 갱신 op(B = 2S, 일반 연산기)와 요청당 고정 칸 S는 모델 구조로 정해져 바로 넣어도 됨 (config만으로 계산)
+- 측정이 필요한 곳은 prefill 커널 효율과 t고정 정도 → sparse(η · top-k · SM 채움)보다 측정할 자리가 적음
+- 다음에 확인할 것: 엔진의 state 정밀도(FP32 / BF16) · prefill chunk scan 커널 시간
 
 ---
 
@@ -214,7 +266,9 @@ prefill : F = T · H · f_chunk(d_k, d_v, C, 갱신 규칙)    ← decode와 다
 | 토큰 vs 블록 | b가 색인 · top-k 후보 · 덩어리 크기를 바꿈 | 파라미터 | config |
 | 압축 · k · 선택 공유 | M · 골라 읽기 · op 수 크기 | 파라미터 | config |
 | KV를 host 메모리에 | + B_miss ÷ BW_링크 | 새 항 | 측정 (hit 비율) |
-| linear state | B = 2S, M = S (T 없음) | 새 op | config |
-| linear 종류 | 손잡이 5개 (state 모양 · 갱신 · 감쇠 · 합성곱 · prefill) | 파라미터 | config |
+| linear state | B = 2S, M = S (T 없음), 일반 연산기 | 새 op (짧은 창 attention 대신) | config |
+| linear 종류 | 손잡이 4개 (state 모양 · 갱신 규칙 · 감쇠 · 합성곱) | 파라미터 | config |
+| linear snapshot | 저장 += S × snapshot 수 · 쓰기 × (draft + 1) | 바이트 추가 | config |
+| linear prefill | max(활성값 + chunk state 왕복 ÷ BW, T·H·f_chunk ÷ P) | 별도 op | config + 측정 |
 
-<sub>더 자세한 버전: [guide-dataflow.md](guide-dataflow.md) (데이터 이동 · 작은 예제 · 구현 순서) · [guide.md](guide.md) (동료 의견) · 그림 코드 [tools/make_roofline_figs.py](tools/make_roofline_figs.py)</sub>
+<sub>더 자세한 버전: [guide-dataflow.md](guide-dataflow.md) (데이터 이동 · 작은 예제 · 구현 순서) · [guide.md](guide.md) (동료 의견) · 그림 코드 [tools/make_roofline_figs.py](tools/make_roofline_figs.py) · [make_sparse_frames.py](tools/make_sparse_frames.py) · [make_linear_frames.py](tools/make_linear_frames.py)</sub>

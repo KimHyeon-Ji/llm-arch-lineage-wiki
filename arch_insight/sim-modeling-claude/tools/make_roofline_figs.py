@@ -1,13 +1,11 @@
-"""roofline 수식 정리(guide-roofline.md) 그림 — 1장 · 4장 (sparse 부분은 make_sparse_frames.py).
+"""roofline 수식 정리(guide-roofline.md) 그림 — 1장 · 4.7 비교 (sparse = make_sparse_frames.py, linear = make_linear_frames.py).
 
   <venv python> tools/make_roofline_figs.py [r1 r8 ...]   → figures/r*.svg · *.png
   <venv python> tools/make_roofline_figs.py print          본문 수치 출력
 
 r1-roofline       roofline 식 + 두 예 (계산 항이 큰 경우 · 메모리 항이 큰 경우)
-r8-linear         Linear: state S 읽기 · 쓰기
 r9-scaling        문맥 T에 따른 층 1개 이동량 (Full · DSA · KDA)
-r10-linear-knobs  linear 종류를 나눠 구현: 공통 op + 손잡이 5개
-수치 함수(full_terms · dsa_terms · kda_terms)는 make_sparse_frames.py도 씀
+수치 함수(full_terms · dsa_terms · kda_terms)와 그리기 도구는 make_sparse_frames.py · make_linear_frames.py도 씀
 """
 import os
 import sys
@@ -110,72 +108,6 @@ def r1():
     mr.save(f)
 
 
-# ------------------------------------------------------------------ r10 linear 손잡이
-def chunk_flops(dk, dv, C, delta):
-    """prefill chunk 계산량 (토큰 · head당). 더하기형: QS + KᵀV + QKᵀ + ×V. delta형: sim_terms 식 (WY · 삼각 역행렬 포함)."""
-    if delta:
-        return st.chunk_flops_per_token_head(dk, dv, C)
-    return 4 * dk * dv + 2 * C * (dk + dv)
-
-
-def r10():
-    ratio = chunk_flops(128, 128, 64, True) / chunk_flops(128, 128, 64, False)
-    f = mr.Fig("r10-linear-knobs", W, 720)
-    mr.title(f, "Linear attention 종류를 나눠 구현하기 — 공통 op 하나 + 손잡이 5개",
-             "RetNet · Mamba2 · GLA · GDN · KDA · Mamba1은 모두 'state를 줄이고(감쇠) 새 값을 더하는(갱신)' 같은 틀 — 종류 = 손잡이 값의 조합")
-    box(f, 40, 120, 400, 470, [("state 갱신 op", 20, 800, INK), ("(모든 linear attention 공통)", 14, 500, MU), ("", 10, 400, INK),
-                               ("S ← 감쇠 · S", 18, 800, INK), ("    + 갱신(k, v)", 18, 800, INK), ("o = q · S", 18, 800, INK)],
-        fill=SM_BG, stroke="#b8c7e0", rx=12)
-    knobs = [("① state 모양 · 정밀도", "H × d_k × d_v × 바이트  (Mamba1: d_inner × 16)", "B = 2S · M = S", READ_C),
-             ("② 갱신 규칙", "더하기 (RetNet · Mamba2 · GLA)  /  delta rule (GDN · KDA)", f"decode F/원소 ≈ 5 vs 7 · prefill F 약 {ratio:.1f}배", CMP_C),
-             ("③ 감쇠 단위", "고정 (RetNet) / head마다 스칼라 (Mamba2 · GDN) / 채널마다 (GLA · KDA)", "감쇠 투영 가중치 바이트 · F 조금", mr.GRAY),
-             ("④ 짧은 합성곱", "있음 (K = 4, GDN · KDA · Mamba) / 없음", "+ conv state (K−1)줄 읽기 · 쓰기", PINK),
-             ("⑤ prefill 방식", "chunk 크기 C (보통 64) · 더하기형 / delta형 chunk 식", "prefill F (tensor core) — decode와 다른 식", CMP_C)]
-    for i, (name, opts, term, c) in enumerate(knobs):
-        y = 120 + i * 96
-        f.rect(470, y, 760, 84, "#ffffff", "#dfe2ec", 10, 1.4)
-        f.text(490, y + 34, name, 17, weight=800)
-        f.text(490, y + 62, opts, 14, weight=500, color=MU)
-        arrow(f, 1236, y + 42, 1300, y + 42, mr.AXIS, 2.2)
-        f.rect(1306, y + 8, 414, 68, "#f3f6fc", "none", 10)
-        f.rect(1306, y + 8, 6, 68, c, "none", 3)
-        f.text(1326, y + 49, term, 15, weight=800, color=DONE_C)
-    f.text(470, 112, "손잡이 (종류마다 다른 값)", 14, weight=800, color=MU)
-    f.text(1306, 112, "roofline 식에서 바뀌는 곳", 14, weight=800, color=MU)
-    f.text(40, 630, "decode는 어떤 종류든 1바이트당 계산 1회 미만 → 시간 ≈ 2S ÷ BW. 종류 차이는 주로 S 크기 · 추가 가중치 · prefill 계산에서 드러남", 16, weight=700)
-    mr.takeaway(f, 690, "시뮬레이터에 종류마다 따로 짤 필요 없음 — state 갱신 op 하나에 손잡이 5개 값만 넣으면 됨")
-    mr.save(f)
-
-
-# ------------------------------------------------------------------ r8 linear
-def r8():
-    kd = kda_terms()
-    f = mr.Fig("r8-linear", W, 560)
-    mr.title(f, "Linear attention을 roofline에 넣기 — state S를 읽고 S를 씀, 문맥 T가 식에 없음",
-             f"KDA 층 · 요청 1개 · decode 1스텝 · S = head {kd['H']} × {kd['dk']} × {kd['dv']} × 4 B = {kb(kd['S'])}")
-    f.rect(40, 116, 440, 340, HBM_BG, "#c9ccd6", 12, 1.4)
-    f.text(60, 148, "HBM", 18, weight=800)
-    box(f, 80, 200, 360, 150, [("state S", 22, 800, "#ffffff"), ("요청마다 고정 크기", 15, 600, "#e6f7ef"),
-                                ("문맥이 길어도 그대로", 14, 500, "#e6f7ef")], fill=mr.GREEN, stroke="none", rx=10)
-    arrow(f, 486, 240, 896, 240, READ_C, 12)
-    f.text(690, 214, "B_read = S", 22, "middle", 800, READ_C)
-    arrow(f, 896, 380, 486, 380, WRITE_C, 12)
-    f.text(690, 354, "B_write = S", 22, "middle", 800, WRITE_C)
-    f.text(690, 420, "(KV처럼 1줄이 아니라 전부 다시 씀)", 14, "middle", 600, MU)
-    f.rect(900, 116, 400, 340, SM_BG, "#b8c7e0", 12, 1.4)
-    f.text(920, 148, "SM", 18, weight=800)
-    box(f, 930, 180, 340, 100, [("S ← S · 감쇠 + k ⊗ v", 17, 800, INK), ("o = q · S", 17, 800, INK)], fill="#ffffff")
-    f.text(1100, 330, "F ≈ 7 · H · d_k · d_v", 19, "middle", 800, CMP_C)
-    f.text(1100, 362, "1바이트당 계산 1회 미만", 15, "middle", 700, MU)
-    f.text(1100, 392, "(일반 연산기 FP32)", 14, "middle", 500, MU)
-    fbox(f, 1340, 116, 380, 340, [("roofline", 15, 800, DONE_C), ("t = 2S ÷ BW", 24, 800, READ_C),
-                                  ("(F ÷ P는 훨씬 작음)", 14, 600, MU), ("", 8, 400, INK),
-                                  ("저장량  M = S", 20, 800, mr.GREEN), ("T와 무관", 15, 700, MU),
-                                  ("요청 B개 → 2·B·S", 17, 800, INK)])
-    mr.takeaway(f, 520, "읽기 = 쓰기 = S — 저장량 S, 이동량 2S. 지금 시뮬레이터는 이 층을 '짧은 창 attention'으로 대신 세서 S가 빠짐")
-    mr.save(f)
-
-
 # ------------------------------------------------------------------ r9 문맥에 따른 이동량
 def r9():
     f = mr.Fig("r9-scaling", W, 670)
@@ -225,7 +157,7 @@ def show():
     print("KDA", kd)
 
 
-ALL = (r1, r8, r9, r10)
+ALL = (r1, r9)
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "print":
