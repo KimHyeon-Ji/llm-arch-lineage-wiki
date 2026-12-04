@@ -8,6 +8,7 @@ s1-store      저장량 ≠ 읽기량 — 저장은 전부, 읽기는 색인 키
 s2-scatter    연속 vs 흩어진 읽기 — 색인 키는 이어 읽고, KV는 656 B씩 흩어 읽음
 s2b-chunk     덩어리마다 붙는 비용 — 연속 · 토큰 단위 · 블록 단위 (시간 막대)
 s3b-block     토큰 vs 블록 — 색인 키 수와 KV를 가져오는 모양
+s4-topk       top-k가 하는 일 — 점수 T개 중 큰 k개의 위치를 골라 골라 읽기에 넘김
 s4b-topk      top-k — 행 수가 SM을 얼마나 채우나
 """
 import os
@@ -201,6 +202,34 @@ def s3b():
     mr.save(f)
 
 
+# ------------------------------------------------------------------ s4 top-k가 하는 일
+def s4():
+    f = mr.Fig("s4-topk", 1000, 250)
+    sc = [0.30, 0.45, 0.25, 0.92, 0.40, 0.35, 0.55, 0.20, 0.38, 0.85, 0.42, 0.30,
+          0.50, 0.28, 0.95, 0.33, 0.47, 0.26, 0.36, 0.44, 0.80, 0.31, 0.52, 0.29]
+    thr = 0.67
+    top = [i for i, v in enumerate(sc) if v > thr]
+    base, hmax, x0, step, bw = 214, 150, 20, 20, 15
+    f.text(x0, 36, "색인 점수 · T개", 15, weight=800)
+    for i, v in enumerate(sc):
+        f.rect(x0 + i * step, base - v * hmax, bw, v * hmax, PINK if i in top else "#f9dbe7", "none", 2)
+    f.line(x0 - 6, base, x0 + len(sc) * step, base, "#c9ccd6", 1.4)
+    ty = base - thr * hmax
+    f.raw(f'<line x1="{x0 - 6}" y1="{ty:.1f}" x2="{x0 + len(sc) * step}" y2="{ty:.1f}" stroke="{MISS_C}" '
+          f'stroke-width="1.8" stroke-dasharray="6 4"/>')
+    f.text(x0 + len(sc) * step + 8, ty + 5, "경계값", 13.5, weight=800, color=MISS_C)
+    arrow(f, 572, 140, 636, 140, MU, 2.4)
+    px = 650
+    f.text(px, 106, "위치 k개", 15, weight=800)
+    for j, i in enumerate(top):
+        f.rect(px + j * 38, 122, 34, 36, PINK, "none", 6)
+        f.text(px + j * 38 + 17, 146, str(i), 14, "middle", 800, "#ffffff")
+    arrow(f, 806, 140, 866, 140, MU, 2.4)
+    f.rect(878, 112, 110, 56, "#ffffff", "#b8c7e0", 10, 1.6)
+    f.text(933, 146, "골라 읽기", 15, "middle", 800)
+    mr.save(f)
+
+
 # ------------------------------------------------------------------ s4b top-k: 행 수가 SM을 얼마나 채우나
 def sm_grid(f, x0, y0, busy, color, cols=22, rows=6, s=17, gap=2):
     for i in range(cols * rows):
@@ -219,7 +248,7 @@ def s4b():
     mr.save(f)
 
 
-ALL = (s0, s1, s2, s2b, s3b, s4b)
+ALL = (s0, s1, s2, s2b, s3b, s4, s4b)
 
 if __name__ == "__main__":
     only = sys.argv[1:]
