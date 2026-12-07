@@ -2,7 +2,7 @@
 
   <venv python> tools/make_roofline_figs.py print     본문 수치 출력
 
-1장(roofline 식)은 그림 없이 글로만 씀. 여기에는 색 · 그리기 도구(CropFig · arrow · dash_arrow) ·
+0절 기준 식은 본문 글로 씀. 여기에는 색 · 그리기 도구(CropFig · arrow · dash_arrow) ·
 수치 함수(full_terms · dsa_terms · kda_terms · dsa_layer)만 둠.
 수치는 sim_terms.py (dataflow-claude yaml 장부), 그림 틀은 dataflow-claude/report/make_report.py.
 """

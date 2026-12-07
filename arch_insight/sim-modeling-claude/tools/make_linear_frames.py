@@ -3,12 +3,8 @@
 
   <venv python> tools/make_linear_frames.py [l1 l1b ...]   → figures/l*.svg · *.png
 
-l1-state      state S를 읽고 S를 씀
-l1b-state     Full KV(1줄 쓰기) vs linear state(전부 다시 씀)
-l2-shape      일반 연산기 · head마다 큰 덩어리
-l2b-shape     원소마다 곱 · 더하기 · 64 KB를 이어 읽음
-l5-prefill    prefill — chunk(C토큰)씩 op 3개, op 사이 결과는 HBM을 거침
-l5b-prefill   chunk 경계 state 왕복 + op마다 시간
+l1-state      5절 decode — state S를 읽고 S를 씀 (op는 일반 연산기)
+l5-prefill    6절 prefill — chunk(C토큰)씩 op 3개, op 사이 결과는 HBM을 거침
 """
 import os
 import sys
@@ -92,16 +88,6 @@ def l1():
     linear_left(f)
     tag(f, 498, 352, "읽기 S", READ_C)
     tag(f, 658, 352, "쓰기 S", WRITE_C)
-    tag(f, 190, 352, "conv (작음)", MU, "middle", 13)
-    mr.save(f)
-
-
-# ------------------------------------------------------------------ l2 읽는 모양 · 연산기
-def l2():
-    k = kda()
-    f = frame("l2-shape")
-    linear_left(f, hl_op="state 갱신", hl_state=True)
-    tag(f, 660, 300, f"head마다 {k['head'] // 1024} KB 덩어리", READ_C)
     mr.save(f)
 
 
@@ -111,7 +97,7 @@ def l5():
     data_card(f, 70, 168, 270, "q · k · v · T토큰", mr.BLUE, 8, sel=tuple(range(8)))
     data_card(f, 370, 168, 280, "중간값 w · u · 새 v", mr.ORANGE, 8, sel=tuple(range(8)), light="#fde3d6", dark="#f6b08f")
     data_card(f, 680, 168, 300, "경계 state · T÷C개", GREEN, 8, sel=tuple(range(8)), light=GREEN_L, dark="#7fd1ad")
-    boxes = [(70, 330, "준비", False), (380, 640, "경계 state", True), (690, 990, "출력", False)]
+    boxes = [(70, 330, "준비", False), (380, 640, "경계 state", False), (690, 990, "출력", False)]
     for i, (x0, x1, t, hl) in enumerate(boxes):
         op_card(f, x0, x1, t, "tensor core", TEAL, hl=hl)
         if i < len(boxes) - 1:
@@ -129,103 +115,8 @@ def l5():
     mr.save(f)
 
 
-# ------------------------------------------------------------------ l1b Full KV vs linear state
-def l1b():
-    f = mr.Fig("l1b-state", 840, 320)
-    x = 20
-    for lab, col in (("읽음", READ_C), ("씀", WRITE_C), ("그대로 둠", LIGHT)):
-        f.rect(x, 22, 18, 18, col, "#c9ccd6" if col == LIGHT else "none", 3, 1)
-        f.text(x + 26, 37, lab, 14.5, color=MU)
-        x += 26 + mr.text_w(lab, 14.5) + 34
-    cx, w, h = 100, 28, 26
-    groups = [("Full — KV cache", "1줄만 씀 · 저장이 T에 비례", 25, 1,
-               lambda i: READ_C if i < 24 else LIGHT, lambda i: WRITE_C if i == 24 else LIGHT, MU),
-              ("Linear — state S", "전부 다시 씀 · 저장 S로 고정", 12, 2,
-               lambda i: READ_C, lambda i: WRITE_C, DONE_C)]
-    for g, (name, note, n, span, rd, wr, ncol) in enumerate(groups):
-        y = 82 + g * 130
-        f.text(20, y, name, 15.5, weight=800)
-        f.text(20 + mr.text_w(name, 15.5) + 24, y, note, 14.5, weight=800, color=ncol)
-        for r_, (lab, fill) in enumerate((("읽기", rd), ("쓰기", wr))):
-            yy = y + 14 + r_ * (h + 8)
-            f.text(20, yy + 18, lab, 14, weight=700, color=MU)
-            for i in range(n):
-                f.rect(cx + i * span * w + 1, yy, span * w - 2, h, fill(i), "none", 3)
-    mr.save(f)
 
-
-# ------------------------------------------------------------------ l2b 원소별 계산 · 큰 덩어리
-def grid(f, x0, y0, n, s, color):
-    for r_ in range(n):
-        for c_ in range(n):
-            f.rect(x0 + c_ * s + 0.5, y0 + r_ * s + 0.5, s - 1, s - 1, color, "none", 1.5)
-
-
-def l2b():
-    k = kda()
-    f = mr.Fig("l2b-shape", 980, 290)
-    s, y0 = 13, 40
-    grid(f, 30, y0, 8, s, "#7fd1ad")
-    f.text(30 + 4 * s, y0 + 8 * s + 22, "S", 14, "middle", 800, GREEN)
-    f.text(156, y0 + 58, "× 감쇠", 15, weight=800)
-    f.text(222, y0 + 60, "+", 22, "middle", 800)
-    for i in range(8):                                           # key ⊗ value (바깥곱)
-        f.rect(250, y0 + i * s + 0.5, s - 1, s - 1, mr.ORANGE, "none", 1.5)
-        f.rect(270 + i * s + 0.5, y0 - 18, s - 1, s - 1, mr.BLUE, "none", 1.5)
-    grid(f, 270, y0, 8, s, "#cfd8f0")
-    f.text(330, y0 + 8 * s + 22, "key ⊗ value", 14, "middle", 800, mr.BLUE)
-    f.text(402, y0 + 60, "=", 22, "middle", 800)
-    grid(f, 426, y0, 8, s, "#7fd1ad")
-    f.text(426 + 4 * s, y0 + 8 * s + 22, "새 S", 14, "middle", 800, GREEN)
-    f.text(590, y0 + 46, "원소마다 곱 · 더하기", 15.5, weight=800)
-    f.text(590, y0 + 76, "→ 일반 연산기", 15.5, weight=800, color=DONE_C)
-    bx, bw = 30, 920
-    f.rect(bx, 222, bw, 40, "#7fd1ad", "none", 5)
-    f.text(bx + bw / 2, 248, f"head 하나 {k['head'] // 1024} KB — 한 번에 이어 읽음", 15, "middle", 800, "#ffffff")
-    mr.save(f)
-
-
-# ------------------------------------------------------------------ l5b prefill chunk
-def l5b():
-    p = prefill(C=64)
-    f = mr.Fig("l5b-prefill", 980, 400)
-    w, h, y = 20, 26, 14
-    x, xs = 30, []
-    for c in range(4):
-        f.raw(f'<rect x="{x - 4}" y="{y + 12}" width="{8 * w + 8}" height="{h + 8}" rx="6" fill="none" '
-              f'stroke="{TEAL}" stroke-width="2"/>')
-        for i in range(8):
-            f.rect(x + i * w + 1, y + 16, w - 2, h, mr.BLUE, "none", 3)
-        x += 8 * w + 8
-        if c < 3:
-            xs.append(x + 14)
-            x += 36
-    f.text(x + 10, y + 34, "chunk = C토큰", 14, weight=800, color=TEAL)
-    f.rect(20, y + 92, 940, 22, "#e6e8f1", "none", 4)
-    f.text(28, y + 108, "HBM", 12.5, weight=800, color=MU)
-    for sx in xs:
-        f.rect(sx - 13, y + 18, 26, 22, "#7fd1ad", "none", 4)
-        f.text(sx, y + 34, "S", 12.5, "middle", 800, "#ffffff")
-        arrow(f, sx - 5, y + 44, sx - 5, y + 90, WRITE_C, 2)
-        arrow(f, sx + 5, y + 90, sx + 5, y + 46, READ_C, 2)
-    # op마다 시간 (8K · C = 64)
-    act_c, st_c = rf.MEM_C, "#7fd1ad"
-    mr.legend(f, [("메모리 — 활성값 · 중간값", act_c), ("메모리 — 경계 state", st_c), ("계산", CMP_C)], 20, 182, 22)
-    bx, sc = 140, 600 / max(o["tm"] for o in p["ops"])
-    for i, o in enumerate(p["ops"]):
-        yy = 204 + i * 64
-        f.text(20, yy + 26, o["name"], 15, weight=800)
-        wa, wh = (o["tm"] - o["th"]) * sc, o["th"] * sc
-        f.rect(bx, yy + 4, wa, 22, act_c, "none", 3)
-        if wh:
-            f.rect(bx + wa, yy + 4, wh, 22, st_c, "none", 3)
-        f.text(bx + wa + wh + 10, yy + 21, f"{o['tm'] * 1e6:.0f} µs", 14, weight=800, color=INK)
-        f.rect(bx, yy + 30, o["tc"] * sc, 18, CMP_C, "none", 3)
-        f.text(bx + o["tc"] * sc + 10, yy + 45, f"{o['tc'] * 1e6:.0f} µs", 13.5, weight=700, color=CMP_C)
-    mr.save(f)
-
-
-ALL = (l1, l1b, l2, l2b, l5, l5b)
+ALL = (l1, l5)
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "print":

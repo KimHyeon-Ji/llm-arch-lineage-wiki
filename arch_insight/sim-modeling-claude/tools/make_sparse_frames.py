@@ -3,13 +3,11 @@
 
   <venv python> tools/make_sparse_frames.py [s0 s1 ...]   → figures/s*.svg · *.png
 
-s0-full       기준: Full — 읽기 = 저장 = T·r
-s1-store      저장량 ≠ 읽기량 — 저장은 전부, 읽기는 색인 키 + 고른 줄
-s2-scatter    연속 vs 흩어진 읽기 — 색인 키는 이어 읽고, KV는 656 B씩 흩어 읽음
-s2b-chunk     덩어리마다 붙는 비용 — 연속 · 토큰 단위 · 블록 단위 (시간 막대)
-s3b-block     토큰 vs 블록 — 색인 키 수와 KV를 가져오는 모양
-s4-topk       top-k가 하는 일 — 점수 T개 중 큰 k개의 위치를 골라 골라 읽기에 넘김
-s4b-topk      top-k — 행 수가 SM을 얼마나 채우나
+s0-full       0절 기준: Full — 읽기 = 저장 = T·r
+s1-store      1절 읽기량 · 저장량 — 저장은 전부, 읽기는 색인 키 + 고른 줄
+s2b-chunk     2절 흩어진 읽기 — 덩어리마다 붙는 비용 (연속 · 토큰 단위 · 블록 단위)
+s3b-block     3절 토큰 vs 블록 — 색인 키 수와 KV를 가져오는 모양
+s4b-topk      4절 top-k — 행 수가 SM을 얼마나 채우나
 """
 import os
 import sys
@@ -129,19 +127,9 @@ def s1():
     mr.save(f)
 
 
-# ------------------------------------------------------------------ s2 연속 vs 흩어짐
-def s2():
-    f = frame("s2-scatter")
-    sparse_left(f, "scatter")
-    f.raw(f'<rect x="364" y="162" width="622" height="108" rx="12" fill="none" stroke="{HL_S}" stroke-width="2.6"/>')
-    tag(f, 204, 352, "연속 읽기", READ_C)
-    tag(f, 752, 352, "흩어진 읽기 · 656 B씩", MISS_C)
-    mr.save(f)
-
-
 # ------------------------------------------------------------------ s2b 덩어리마다 붙는 비용 (시간 막대)
 def s2b():
-    f = mr.Fig("s2b-chunk", 980, 300)
+    f = mr.Fig("s2b-chunk", 980, 270)
     x = 20
     for lab, col in (("데이터 전송", READ_C), ("덩어리마다 붙는 비용", WASTE_C)):
         f.rect(x, 22, 18, 18, col, "none", 3)
@@ -163,15 +151,15 @@ def s2b():
                 xx += DU
             xx += 3
         f.text(xx + 14, y + 22, note, 15, weight=800, color=MISS_C if len(chunks) > 2 else DONE_C)
-    arrow(f, X0, 284, 940, 284, MU, 1.6)
-    f.text(944, 289, "시간", 13, color=MU)
+    arrow(f, X0, 256, 940, 256, MU, 1.6)
+    f.text(944, 261, "시간", 13, color=MU)
     mr.save(f)
 
 
 
 # ------------------------------------------------------------------ s3b 토큰 vs 블록
 def s3b():
-    f = mr.Fig("s3b-block", 980, 350)
+    f = mr.Fig("s3b-block", 980, 318)
     x = 20
     for lab, col in (("색인 키", IDX_C), ("고른 KV", READ_C), ("안 읽는 KV", LIGHT)):
         f.rect(x, 22, 18, 18, col, "#c9ccd6" if col == LIGHT else "none", 3, 1)
@@ -202,34 +190,6 @@ def s3b():
     mr.save(f)
 
 
-# ------------------------------------------------------------------ s4 top-k가 하는 일
-def s4():
-    f = mr.Fig("s4-topk", 1000, 250)
-    sc = [0.30, 0.45, 0.25, 0.92, 0.40, 0.35, 0.55, 0.20, 0.38, 0.85, 0.42, 0.30,
-          0.50, 0.28, 0.95, 0.33, 0.47, 0.26, 0.36, 0.44, 0.80, 0.31, 0.52, 0.29]
-    thr = 0.67
-    top = [i for i, v in enumerate(sc) if v > thr]
-    base, hmax, x0, step, bw = 214, 150, 20, 20, 15
-    f.text(x0, 36, "색인 점수 · T개", 15, weight=800)
-    for i, v in enumerate(sc):
-        f.rect(x0 + i * step, base - v * hmax, bw, v * hmax, PINK if i in top else "#f9dbe7", "none", 2)
-    f.line(x0 - 6, base, x0 + len(sc) * step, base, "#c9ccd6", 1.4)
-    ty = base - thr * hmax
-    f.raw(f'<line x1="{x0 - 6}" y1="{ty:.1f}" x2="{x0 + len(sc) * step}" y2="{ty:.1f}" stroke="{MISS_C}" '
-          f'stroke-width="1.8" stroke-dasharray="6 4"/>')
-    f.text(x0 + len(sc) * step + 8, ty + 5, "경계값", 13.5, weight=800, color=MISS_C)
-    arrow(f, 572, 140, 636, 140, MU, 2.4)
-    px = 650
-    f.text(px, 106, "위치 k개", 15, weight=800)
-    for j, i in enumerate(top):
-        f.rect(px + j * 38, 122, 34, 36, PINK, "none", 6)
-        f.text(px + j * 38 + 17, 146, str(i), 14, "middle", 800, "#ffffff")
-    arrow(f, 806, 140, 866, 140, MU, 2.4)
-    f.rect(878, 112, 110, 56, "#ffffff", "#b8c7e0", 10, 1.6)
-    f.text(933, 146, "골라 읽기", 15, "middle", 800)
-    mr.save(f)
-
-
 # ------------------------------------------------------------------ s4b top-k: 행 수가 SM을 얼마나 채우나
 def sm_grid(f, x0, y0, busy, color, cols=22, rows=6, s=17, gap=2):
     for i in range(cols * rows):
@@ -238,17 +198,14 @@ def sm_grid(f, x0, y0, busy, color, cols=22, rows=6, s=17, gap=2):
 
 
 def s4b():
-    f = mr.Fig("s4b-topk", 960, 250)
-    for x0, head, busy, lab in ((20, "요청 1개 → 행 1개", 4, "SM 몇 개만 일함 → 지연이 시간을 정함"),
-                                (500, "요청 64개 → 행 64개", 132, "SM이 다 참 → 처리량이 시간을 정함")):
+    f = mr.Fig("s4b-topk", 960, 178)
+    for x0, head, busy in ((20, "요청 1개 → 행 1개", 4), (500, "요청 64개 → 행 64개", 132)):
         f.text(x0, 34, head, 15.5, weight=800)
         sm_grid(f, x0, 50, busy, PINK)
-        f.text(x0, 196, lab, 14.5, weight=800, color=DONE_C)
-    f.text(20, 232, "칸 하나 = SM 1개 (H200 132개)", 13, color=MU)
     mr.save(f)
 
 
-ALL = (s0, s1, s2, s2b, s3b, s4, s4b)
+ALL = (s0, s1, s2b, s3b, s4b)
 
 if __name__ == "__main__":
     only = sys.argv[1:]
