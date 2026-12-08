@@ -118,23 +118,9 @@ latency = max(FLOPs / peak_flops, (read_bytes + write_bytes) / bandwidth)
 - State 크기(head 수 × K 차원 × V 차원 × 원소 바이트, 보통 FP32)는 문맥 길이와 무관하다. Full은 새 KV 1개만 쓰지만 Linear는 쓰기가 읽기만큼 크다.
 - State 갱신은 행렬-벡터 연산이라 tensor core를 쓰기 어려워 `peak_flops`는 일반 연산기(CUDA core) 피크가 맞다. 다만 바이트당 연산이 적어 latency는 메모리가 정한다.
 
-## 6. 더 모델링해 볼 것 — KV 압축 저장 (CSA · HCA)
+## 6. 더 모델링해 볼 것
 
-DeepSeek-V4는 토큰 여러 개를 학습된 가중합으로 엔트리 1개에 압축해 저장한다. 압축 전 최근 토큰(창 128개)은 원본으로 따로 둔다.
-
-```python
-# CSA — 토큰 4개 → 엔트리 1개, 그중 top-k(512)개를 골라 읽음 (압축 + sparse)
-storage_bytes = (num_tokens / 4)   * entry_bytes + window * kv_bytes_per_token
-read_bytes    = top_k              * entry_bytes + window * kv_bytes_per_token
-
-# HCA — 토큰 128개 → 엔트리 1개, 엔트리를 전부 읽음 (압축만)
-storage_bytes = (num_tokens / 128) * entry_bytes + window * kv_bytes_per_token
-read_bytes    = (num_tokens / 128) * entry_bytes + window * kv_bytes_per_token
-```
-
-- **Sparse와 차이:** top-k sparse는 저장량이 그대로지만, 압축은 `storage_bytes` 자체를 압축률만큼 줄인다.
-- **쓰기:** 압축 엔트리는 압축률만큼의 토큰마다 1개 생기므로 스텝당 `write_bytes`는 엔트리 1/압축률개 + 창 1줄이다.
-- **층 섞기:** V4-Flash는 CSA 21층 + HCA 20층 + 창만 쓰는 층 2개를 섞으므로, 층 종류별로 계산해 층 수만큼 더한다.
+- **KV 압축 저장 (DeepSeek-V4 CSA · HCA):** 토큰 여러 개를 엔트리 1개로 압축해 저장한다 → `storage_bytes` ÷ 압축률(CSA 4 · HCA 128). `read_bytes`는 CSA가 고른 엔트리만, HCA는 엔트리 전부
 
 ---
 
