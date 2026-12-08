@@ -25,14 +25,28 @@ latency = max(FLOPs / peak_flops, Bytes / bandwidth)
 | `FLOPs` | 전체 KV와 QK · AV | 선택한 KV와 QK · AV | State 갱신 + 출력 |
 
 - **Sparse:** 읽기량 · 연산량은 선택한 만큼 줄지만, 다음 스텝에 다른 KV를 고를 수 있어 전체 KV를 계속 보관한다. 예를 들어 4,096개 중 512개를 고르면 읽기 · 연산은 12.5%로 줄고 저장은 그대로다.
-- **Linear:** KV 대신 고정 크기 State를 매 스텝 읽고 다시 쓴다 (4장).
+- **Linear:** KV 대신 고정 크기 State를 매 스텝 읽고 다시 쓴다 (5장).
 
-## 3. Sparse에서 더 볼 점
+## 3. 커널은 KV를 어떻게 읽나 — sequential vs random
 
-### 3.1 흩어진 KV 읽기 — `read_efficiency`
+vLLM은 KV를 page 단위로 저장한다. page 하나에 토큰 16~64개의 KV가 모여 있고, page끼리는 HBM 여기저기에 흩어져 있다. 커널은 block table로 page 주소를 찾아 KV를 shared memory로 가져온 뒤 계산한다.
+
+| Attention (커널 예) | 커널이 읽는 방식 | 한 번에 이어 읽는 크기 | 접근 패턴 |
+|---|---|---|---|
+| Full (FlashAttention · FlashMLA) | 요청의 page를 차례로 page 단위로 읽음 | page 1개 (수~수십 KB) | sequential에 가까움 |
+| Token-level sparse (DSA · FlashMLA sparse) | top-k 위치마다 page와 칸을 계산해 토큰 1행씩 모아 읽음 (gather) | 토큰 1행 (수백 B) | random |
+| Block-level sparse (NSA · MoBA) | 고른 블록만 블록 단위로 읽음 | 블록 1개 | 블록이 크면 sequential에 가까움 |
+| Linear (GDN · KDA 갱신 커널) | head마다 State를 읽고 같은 자리에 다시 씀 | head별 State (수십 KB) | sequential |
+
+- **Full:** page 사이는 건너뛰지만 page가 커서 손해가 거의 없다 → `read_efficiency` ≈ 1.
+- **Token-level sparse:** page 전체가 아니라 고른 행만 읽는다. 행이 GPU 최소 읽기 단위(32 B)보다 훨씬 커서 버리는 바이트는 적지만, 작은 덩어리를 여기저기서 읽어 DRAM 행을 자주 새로 열기 때문에 효율이 떨어진다 → 4.1.
+
+## 4. Sparse에서 더 볼 점
+
+### 4.1 흩어진 KV 읽기 — `read_efficiency`
 
 - 선택한 KV 주소가 흩어져 있으면 연속 읽기보다 대역폭을 덜 쓴다. 이를 효율 하나로 근사한다 (1.0 = 기준, 0.5 = 절반). 쓰기에는 적용하지 않는다.
-- 효율은 한 번에 이어 읽는 크기가 정한다. 토큰 하나씩 흩어지면 낮고, 여러 토큰이 이어져 있으면(블록, paged KV의 page) 1에 가깝다. 값은 실측(선택 읽기 대역폭 ÷ 연속 읽기 대역폭)으로 정한다.
+- 효율은 한 번에 이어 읽는 크기(3장 표)가 정한다. 토큰 하나씩 흩어지면 낮고, 여러 토큰이 이어져 있으면 1에 가깝다. 값은 실측(선택 읽기 대역폭 ÷ 연속 읽기 대역폭)으로 정한다.
 - 반영하는 방법은 대역폭을 낮추거나 바이트를 늘리는 두 가지이고, 계산되는 latency는 같다.
 
 ```python
@@ -52,15 +66,17 @@ memory_time = Bytes / bandwidth
 
 - 한 op 안에 이어 읽는 데이터와 흩어 읽는 데이터가 섞이면 `read_bytes`를 둘로 나눠 흩어진 쪽에만 효율을 적용한다.
 
-### 3.2 Token-level vs Block-level
+### 4.2 Token-level vs Block-level
 
+- **세 가지 단위를 구분한다.** 여기서 token · block은 알고리즘이 고르는 단위다. KV를 저장하는 단위(page)와 메모리가 읽는 최소 단위는 따로 있다.
+- **Token-level도 page 전체를 읽지는 않는다.** GPU HBM에서는 고른 행만 읽고, 행 끝을 최소 읽기 단위에 맞추느라 버리는 몫은 작다. 다만 KV를 page 단위로 옮기는 곳(host · SSD로 내린 KV)에서는 토큰 1개를 위해 page 전체를 가져와 대부분 버린다.
 - **모델링:** 블록 크기 하나로 읽는 토큰 수와 `read_efficiency`를 같이 바꾼다. Token-level은 블록 크기가 1인 경우다.
 
-| | Token-level | Block-level |
-|---|---|---|
-| 고르는 단위 | 토큰 1개 | 연속된 토큰 묶음 |
-| 읽는 토큰 | 필요한 토큰만 | 고른 블록 전체 (필요 없는 토큰 포함) |
-| `read_efficiency` | 낮음 (흩어짐) | 높음 (블록 안은 연속) |
+| 단위 | 누가 정하나 | 예 | 입력값에서 |
+|---|---|---|---|
+| 고르는 단위 (token · block) | sparse 알고리즘 | DSA 토큰 1개 · NSA 블록 64토큰 | `read_tokens` |
+| 저장 단위 (page) | serving 엔진 | vLLM page 16~64토큰 | page 안은 연속 → 블록이 page와 맞으면 효율이 오름 |
+| 최소 읽기 단위 | 메모리 HW | GPU 32 B · SSD 4 KB | `read_efficiency` (행 끝 자투리) |
 
 ```python
 # Token-level — 필요한 토큰만 읽지만 흩어짐
@@ -71,7 +87,7 @@ read_efficiency = token_efficiency
 read_tokens     = selected_blocks * block_size
 read_efficiency = block_efficiency            # block_size가 클수록 1에 가까움
 
-# 공통 — latency는 3.1의 두 방법 중 하나로 계산
+# 공통 — latency는 4.1의 두 방법 중 하나로 계산
 read_bytes = read_tokens * kv_bytes_per_token
 FLOPs      = read_tokens * attn_flops_per_token
 ```
@@ -84,7 +100,7 @@ FLOPs      = read_tokens * attn_flops_per_token
 
 - **예:** 필요한 16개가 블록 4개(8개씩)에 흩어지면 32개를 읽으므로, 효율이 토큰 방식의 2배를 넘어야 이득이다.
 
-## 4. Linear Attention — KV Cache 대신 State
+## 5. Linear Attention — KV Cache 대신 State
 
 - **State 갱신:** 새 토큰의 K와 V를 외적해 고정 크기 State에 더한다. 모델에 따라 감쇠 · gate를 곱한다.
 - **출력:** Query와 갱신한 State를 곱해 출력을 만든다.
@@ -102,21 +118,24 @@ latency = max(FLOPs / peak_flops, (read_bytes + write_bytes) / bandwidth)
 - State 크기(head 수 × K 차원 × V 차원 × 원소 바이트, 보통 FP32)는 문맥 길이와 무관하다. Full은 새 KV 1개만 쓰지만 Linear는 쓰기가 읽기만큼 크다.
 - State 갱신은 행렬-벡터 연산이라 tensor core를 쓰기 어려워 `peak_flops`는 일반 연산기(CUDA core) 피크가 맞다. 다만 바이트당 연산이 적어 latency는 메모리가 정한다.
 
-## 5. 더 모델링해 볼 것
+## 6. 더 모델링해 볼 것 — KV 압축 저장 (CSA · HCA)
 
-| 항목 | 왜 필요한가 | 바꿀 곳 |
-|---|---|---|
-| 선택 비용 (색인 점수 · top-k) | 문맥이 길면 색인 키 읽기가 선택한 KV 읽기보다 커짐 · top-k는 roofline 값보다 훨씬 오래 걸림 | 색인 점수 latency(roofline) + top-k latency(실측)를 더함 |
-| op 시작 비용 | 요청이 적으면 op마다 붙는 수 µs가 roofline 시간보다 큼 | op마다 고정 시간을 더함 |
-| Linear prefill (chunk 방식) | op 3개로 나뉘고, op 사이 중간값과 chunk 경계 State가 HBM을 오감 | op마다 roofline을 더하고 왕복을 `read_bytes` · `write_bytes`에 넣음 · `peak_flops`는 tensor core |
-| KV를 HBM 밖에 둠 (CXL · SSD · host) | 대역폭이 낮고 최소 읽기 단위가 커서 흩어진 읽기 손해가 커짐 | 그 메모리의 `bandwidth` · `read_efficiency` → Block-level 이점이 커짐 |
-| KV 압축 저장 | 토큰 여러 개를 KV 하나로 압축해 저장 | `storage_bytes` · `read_bytes`를 압축률만큼 줄임 |
-| Hybrid 모델 | Linear 층과 Full · Sparse 층이 섞임 | 층 종류별 latency · `storage_bytes`를 층 수만큼 더함 |
-| 여러 GPU로 나눔 (TP) | head를 GPU 여러 장이 나눠 맡음 | GPU당 `FLOPs` · `read_bytes` ÷ GPU 수 (MLA처럼 head가 같이 쓰는 KV는 그대로) |
-| 커널 실측 보정 | 실제 커널은 피크를 다 못 내고, 캐시 재사용 · 읽기 · 쓰기 겹침이 있음 | `peak_flops` · `bandwidth` · `read_efficiency`를 실측값으로 |
+DeepSeek-V4는 토큰 여러 개를 학습된 가중합으로 엔트리 1개에 압축해 저장한다. 압축 전 최근 토큰(창 128개)은 원본으로 따로 둔다.
 
-- **먼저 할 것:** 선택 비용과 op 시작 비용. 두 항이 빠지면 sparse가 실제보다 빠르게 나온다.
+```python
+# CSA — 토큰 4개 → 엔트리 1개, 그중 top-k(512)개를 골라 읽음 (압축 + sparse)
+storage_bytes = (num_tokens / 4)   * entry_bytes + window * kv_bytes_per_token
+read_bytes    = top_k              * entry_bytes + window * kv_bytes_per_token
+
+# HCA — 토큰 128개 → 엔트리 1개, 엔트리를 전부 읽음 (압축만)
+storage_bytes = (num_tokens / 128) * entry_bytes + window * kv_bytes_per_token
+read_bytes    = (num_tokens / 128) * entry_bytes + window * kv_bytes_per_token
+```
+
+- **Sparse와 차이:** top-k sparse는 저장량이 그대로지만, 압축은 `storage_bytes` 자체를 압축률만큼 줄인다.
+- **쓰기:** 압축 엔트리는 압축률만큼의 토큰마다 1개 생기므로 스텝당 `write_bytes`는 엔트리 1/압축률개 + 창 1줄이다.
+- **층 섞기:** V4-Flash는 CSA 21층 + HCA 20층 + 창만 쓰는 층 2개를 섞으므로, 층 종류별로 계산해 층 수만큼 더한다.
 
 ---
 
-참고: [Roofline](https://doi.org/10.1145/1498765.1498785) · [NVIDIA Effective Bandwidth](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#effective-bandwidth-calculation) · [Native Sparse Attention](https://arxiv.org/abs/2502.11089) · [Linear Transformers](https://proceedings.mlr.press/v119/katharopoulos20a.html)
+참고: [Roofline](https://doi.org/10.1145/1498765.1498785) · [NVIDIA Effective Bandwidth](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#effective-bandwidth-calculation) · [PagedAttention (vLLM)](https://arxiv.org/abs/2309.06180) · [FlashMLA](https://github.com/deepseek-ai/FlashMLA) · [Native Sparse Attention](https://arxiv.org/abs/2502.11089) · [Linear Transformers](https://proceedings.mlr.press/v119/katharopoulos20a.html)

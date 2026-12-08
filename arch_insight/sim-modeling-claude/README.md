@@ -12,7 +12,7 @@ LLMServingSim의 attention 비용(roofline + 오버헤드)을 sparse · linear a
 
 | 파일 | 내용 |
 |---|---|
-| [attention_roofline_model.md](attention_roofline_model.md) | 본문 — 기본 roofline → attention별 입력값 표 → Sparse(흩어진 읽기 · token vs block) → Linear(State 읽기 · 쓰기) → 더 모델링해 볼 것 |
+| [attention_roofline_model.md](attention_roofline_model.md) | 본문 — 기본 roofline → attention별 입력값 표 → 커널의 KV 읽기(sequential vs random) → Sparse(흩어진 읽기 · token vs block) → Linear(State 읽기 · 쓰기) → KV 압축 저장(CSA · HCA) |
 | [guide-roofline.md](guide-roofline.md) | 그림이 있는 이전 판 |
 | [figures/](figures/) | s0 · s1 · s2b · s3b · s4b (0 ~ 4절), l1 · l5 (5 · 6절) |
 | [tools/make_roofline_figs.py](tools/make_roofline_figs.py) | 두 그림 스크립트가 같이 쓰는 색 · 그리기 도구(CropFig 등) · 수치 함수 + 본문 수치 출력 |
