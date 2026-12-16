@@ -343,6 +343,7 @@ top-k가 작아 본 계산이 짧으므로, 커널 시작(prologue)과 마무리
 | 자료 | 내용 |
 |---|---|
 | [flashmla-sparse-deep-dive-ko-claude.md](flashmla-sparse-deep-dive-ko-claude.md) | 이 문서의 바탕인 원문 한국어 번역 (역주 포함) |
+| [sparse-kv-gpu-basics-claude.md](sparse-kv-gpu-basics-claude.md) | GPU가 메모리를 읽는 기본 동작(구조 · load 명령 · 주소 계산)과 "흩어 읽기는 비효율적인가"의 결론 |
 | [sparse-kv-gpu-study-claude.md](sparse-kv-gpu-study-claude.md) | 원문이 다루지 않은 "흩어진 KV 읽기" 쪽 분석 — warp · 섹터, TMA를 못 쓰는 이유, 코드 줄 번호, HBM 효율 문턱 |
 | [원문 (영어)](https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/docs/20250929-hopper-fp8-sparse-deep-dive.md) | FlashMLA 저장소 커밋 `ba89a34` 기준 |
 | [NVIDIA Hopper Architecture In-Depth](https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/) | cluster · DSM · transaction barrier 공식 설명 |

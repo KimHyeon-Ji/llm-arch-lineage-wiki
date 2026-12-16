@@ -2,6 +2,8 @@
 
 <sub>기준: DeepSeek-V3.2 DSA · FlashMLA sparse decode 커널(Hopper FP8, 공개 커밋 [`ba89a34`](https://github.com/deepseek-ai/FlashMLA/tree/ba89a3466e9470ad08ab39738d4e7bb66989e1e7)) · 성능 수치는 DeepSeek 공개 문서(H800) · 그림: [figures-claude/make_figures.py](figures-claude/make_figures.py) · 2026-12-14</sub>
 
+> **먼저 읽기:** GPU의 구조 · load 명령 · 주소 계산이 낯설면 기초편 [sparse-kv-gpu-basics-claude.md](sparse-kv-gpu-basics-claude.md)를 먼저 봄. 이 문서의 결론을 쉬운 말로 정리한 것도 그 문서 5장에 있음.
+
 | **요약** |
 |---|
 | ① Hopper의 TMA는 고정 간격 타일만 옮겨서, top-k로 고른 KV 행은 스레드가 주소를 계산해 직접 읽음. warp의 load 명령 1번이 토큰 8개에서 64 B씩 읽음 |
