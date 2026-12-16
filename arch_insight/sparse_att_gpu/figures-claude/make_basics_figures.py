@@ -12,7 +12,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from make_figures import (Fig, card, pill, arrow, title, takeaway, save,  # noqa: E402
-                          INK, MUTED, AXIS, BOX, BOX_E, MEM, MEM_L, CMP, CMP_L,
+                          INK, MUTED, AXIS, GRID, BOX, BOX_E, MEM, MEM_L, CMP, CMP_L,
                           IDX, IDX_L, CVT, CVT_L, GRAY_L, GRAY_M)
 from make_deepdive_figures import HL, HL_E, num, brace  # noqa: E402
 
@@ -20,6 +20,82 @@ W4, G4, X4 = 330, 30, 45        # 카드 4장을 나란히 놓는 그림의 공�
 
 
 # ---------------------------------------------------------------- 0. 질문
+def b00_row():
+    f = Fig("b00-kv-row", 1500, 600)
+    title(f, "KV 행이란 — 토큰 1개의 KV 데이터 한 줄",
+          "DeepSeek-V3.2 MLA 기준 · 같은 것을 세 가지로 본 그림 · 진한 파랑 = 같은 행 1개")
+    CW, G, X0, Y0, H = 450, 35, 40, 110, 400
+    heads = ["표로 보면 — 토큰마다 한 줄", "계산에서 — K 행렬의 가로 한 줄", "메모리에서 — 이어진 656 B"]
+    for i, h in enumerate(heads):
+        x = X0 + i * (CW + G)
+        card(f, x, Y0, CW, H, "#ffffff", BOX_E)
+        num(f, x + 36, Y0 + 46, i + 1, INK)
+        f.text(x + 60, Y0 + 53, h, 20, weight=700)
+    names = ["토큰 0", "토큰 1", "토큰 2", None, "토큰 N−1"]
+    ys = [Y0 + 122 + i * 42 for i in range(5)]
+
+    def rows(x0, w, label):
+        for nm, y in zip(names, ys):
+            if nm is None:
+                f.text(x0 + w / 2, y + 24, "⋮", 20, "middle", 700, MUTED)
+                continue
+            hl = nm == "토큰 2"
+            f.rect(x0, y, w, 34, MEM if hl else MEM_L, "none", 6)
+            if hl:
+                f.text(x0 + w / 2, y + 23, label, 15, "middle", 700, "#ffffff")
+
+    # ① 표
+    x = X0
+    f.text(x + 262, Y0 + 106, "값 576개 (latent 512개 + RoPE 64개)", 13.5, "middle", color=MUTED)
+    for nm, y in zip(names, ys):
+        if nm:
+            f.text(x + 28, y + 23, nm, 15, weight=700 if nm == "토큰 2" else 400)
+    rows(x + 112, 300, "행 1개 = 토큰 1개")
+    f.text(x + 28, Y0 + 356, "layer 1개 · 요청 1개의 KV cache임", 14, color=MUTED)
+    f.text(x + 28, Y0 + 378, "토큰이 1개 늘면 줄이 1개 늘어남", 14, color=MUTED)
+
+    # ② 계산
+    x = X0 + CW + G
+    f.text(x + 28, Y0 + 106, "K 행렬 (토큰 수 × 576)", 13.5, color=MUTED)
+    f.text(x + 391, Y0 + 106, "토큰별 점수", 13.5, "middle", color=MUTED)
+    rows(x + 28, 206, "행 1개")
+    for nm, y in zip(names, ys):
+        if nm is None:
+            f.text(x + 391, y + 24, "⋮", 20, "middle", 700, MUTED)
+            continue
+        hl = nm == "토큰 2"
+        f.text(x + 246, y + 23, "× query", 14, color=INK if hl else MUTED, weight=700 if hl else 400)
+        arrow(f, x + 314, y + 17, x + 350, y + 17, INK if hl else AXIS, 2)
+        f.rect(x + 360, y, 62, 34, CMP if hl else CMP_L, "none", 6)
+        if hl:
+            f.text(x + 391, y + 23, "점수", 14, "middle", 700, "#ffffff")
+    f.text(x + 28, Y0 + 356, "행 1개 × query = 그 토큰의 점수 1개", 14, color=MUTED)
+    f.text(x + 28, Y0 + 378, "점수만큼 V(같은 행의 앞 512개)를 더해 출력을 만듦", 14, color=MUTED)
+
+    # ③ 메모리
+    x = X0 + 2 * (CW + G)
+    sx, sy, sh = x + 24, Y0 + 128, 54
+    f.text(sx, Y0 + 112, "HBM 안에 저장된 모습 (주소 →)", 13.5, color=MUTED)
+    segs = [(40, GRAY_L, "none", "행 1", MUTED), (250, MEM, "none", "FP8 512 B", "#ffffff"), (12, CVT, "none", "", INK),
+            (66, IDX_L, IDX, "128 B", INK), (34, GRAY_L, "none", "행 3", MUTED)]
+    cx = sx
+    for w, fill, st, lab, col in segs:
+        f.rect(cx + 1, sy, w - 2, sh, fill, st, 5, 1.5)
+        if lab:
+            f.text(cx + w / 2, sy + 33, lab, 14 if w > 60 else 12.5, "middle", 700, col)
+        cx += w
+    brace(f, sx + 40, sx + 368, sy + sh + 8, "행 2 = 656 B · 끊기지 않고 이어짐", 15, INK, 700)
+    for i, (c, st, t) in enumerate([(MEM, "none", "latent 512개 → FP8 512 B"), (CVT, "none", "scale 4개 → 16 B"),
+                                    (IDX_L, IDX, "RoPE 64개 → BF16 128 B")]):
+        yy = Y0 + 258 + i * 28
+        f.rect(sx, yy - 13, 16, 16, c, st, 4, 1.5)
+        f.text(sx + 26, yy, t, 14.5)
+    f.text(x + 24, Y0 + 356, "값 576개가 656 B로 저장됨", 14, color=MUTED)
+    f.text(x + 24, Y0 + 378, "다음 토큰의 행이 바로 뒤에 옴", 14, color=MUTED)
+    takeaway(f, 560, "행 = 토큰 1개의 KV 데이터 · 계산에서는 K · V 행렬의 가로 한 줄 · 메모리에서는 이어진 656 B")
+    save(f)
+
+
 def b01_question():
     f = Fig("b01-question", 1500, 570)
     title(f, "이 문서의 질문 — 흩어진 KV 행을 읽는 일은 GPU에서 비효율적인가",
@@ -458,7 +534,7 @@ def b12_worries():
              ("한 번에 못 옮김", CVT, ["TMA를 못 써서 스레드가", "주소 계산 · load를 직접 함"],
               ["FlashInfer 측정 (dense 대비)", "decode 1% 이내 · prefill 약 10%"], "decode에서는 작음", IDX_L),
              ("HBM 대역폭", CMP, ["흩어진 주소로는 HBM 속도를", "다 못 낼 수 있지 않나"],
-              ["공개된 측정값이 없음", "약 70% 아래면 병목 (H800 추정)"], "미확인 → 실측 대상", HL)]
+              ["직접 잰 공개 값은 없음", "비슷한 측정으로는 80%대 (추정)"], "문턱 70%보다 높음 (추정)", HL)]
     Y0, H = 115, 380
     for i, (head, c, worry, real, res, rc) in enumerate(cards):
         x = X4 + i * (W4 + G4)
@@ -471,7 +547,7 @@ def b12_worries():
         f.text(x + 22, Y0 + 220, "실제", 13.5, weight=700, color=MUTED)
         f.lines(x + 22, Y0 + 248, real, 15.5, gap=26, weight=600)
         pill(f, x + 22, Y0 + 342, res, rc, size=16)
-    takeaway(f, 554, "공개 자료로 확인된 손해는 모두 작음 · 남은 미지수는 실제 HBM 효율 하나")
+    takeaway(f, 554, "공개 자료로 확인된 손해는 모두 작음 · HBM 효율만 직접 잰 값이 없어 실측으로 확인할 대상")
     save(f)
 
 
@@ -502,8 +578,69 @@ def b13_total():
     save(f)
 
 
-ALL = [b01_question, b02_places, b03_units, b04_order, b05_warp_instr, b06_address, b07_block_table,
-       b08_load_life, b09_overlap, b10_indirect, b11_same_frame, b12_worries, b13_total]
+def bw_calc():
+    """A100 실측 두 점(256 B → 약 1,400, 512 B → 약 1,600, 이론 약 1,900 GB/s)으로 656 B 행을 추정."""
+    d = 1900 / 1400 - 1900 / 1600
+    c0 = 1900 / 1600 - d                 # 덩어리가 아주 클 때의 1 ÷ 효율
+    k = d * 512                          # 위치 1곳마다 붙는 고정 비용 (바이트로 환산, A100)
+    hi = 1 / (c0 + k / 656)              # A100과 같은 비율이라고 볼 때
+    lo = 1 / (c0 + k * 3350 / 2039 / 656)   # 고정 비용의 시간이 그대로라고 볼 때 (H800은 HBM이 더 빠름)
+    return dict(e256=1400 / 1900, e512=1600 / 1900, k=k, hi=hi, lo=lo, emb=329.5 / 2000, emb_opt=699.4 / 2000)
+
+
+def b14_bandwidth():
+    v = bw_calc()
+    f = Fig("b14-hbm-bandwidth", 1500, 730)
+    title(f, "흩어 읽을 때 HBM 대역폭을 얼마나 쓰나 — 공개 측정값",
+          "막대 = HBM 최대 대역폭 대비 실제로 읽은 속도 · GPU와 커널이 서로 다른 측정을 모은 것")
+    BX, BW, BH, PITCH = 640, 660, 30, 58
+    px = lambda e: BX + e * BW
+    # 범례
+    lx = 1010
+    for nm, fill, stroke, dash in [("연속 읽기", MEM, "none", None), ("흩어 읽기", CMP, "none", None), ("추정", CMP_L, CMP, "5 4")]:
+        f.rect(lx, 66, 22, 16, fill, stroke, 4, 1.5, dash)
+        f.text(lx + 30, 80, nm, 15, color=INK)
+        lx += 30 + len(nm) * 15 + 34
+    top, bot = 150, 628
+    for t in (0, 0.25, 0.5, 0.75, 1.0):
+        f.line(px(t), top, px(t), bot, GRID, 1.5)
+        f.text(px(t), bot + 24, f"{t * 100:.0f}%", 14, "middle", color=MUTED)
+    groups = [("요청을 충분히 겹쳐 낸 측정 — HBM이 낼 수 있는 값",
+               [("연속 읽기 (dense 커널)", "H800 · FlashMLA 공개 수치", 0.90, "약 90%", MEM, None),
+                ("KV 행 656 B를 흩어 읽기", "추정 · 아래 두 측정값으로 계산", v["hi"], "80%대 (추정)", CMP, v["lo"]),
+                ("무작위 위치에서 512 B씩 읽기", "A100 · 실측 (Walker 2024)", v["e512"], f"약 {v['e512'] * 100:.0f}%", CMP, None),
+                ("무작위 위치에서 256 B씩 읽기", "A100 · 실측 (Walker 2024)", v["e256"], f"약 {v['e256'] * 100:.0f}%", CMP, None)]),
+              ("요청이 덜 겹친 범용 구현 — 실제로 나온 값",
+               [("embedding 행 512 B 조회 · 미리 읽기 추가", "A100 · 실측 (MICRO 2024) · 699 GB/s를 환산", v["emb_opt"], f"약 {v['emb_opt'] * 100:.0f}%", CMP, None),
+                ("embedding 행 512 B 조회 · PyTorch 기본", "A100 · 실측 (MICRO 2024)", v["emb"], "16.5%", CMP, None),
+                ("gather() 후 attention · 단순 구현", "H200 · 실측 (Intel 2026)", 0.073, "7.3%", CMP, None)])]
+    y = 150
+    for head, rows in groups:
+        f.text(40, y + 16, head, 16.5, weight=700, color=MUTED)
+        y += 34
+        for nm, src, e, lab, c, lo in rows:
+            f.text(40, y + 15, nm, 17, weight=700)
+            f.text(40, y + 37, src, 13.5, color=MUTED)
+            if lo is None:
+                f.rect(BX, y + 6, e * BW, BH, c, "none", 4)
+            else:
+                f.rect(BX, y + 6, e * BW, BH, CMP_L, c, 4, 1.6, "6 4")
+                f.line(px(lo), y + 21, px(e), y + 21, c, 3)
+                for xx in (px(lo), px(e)):
+                    f.line(xx, y + 13, xx, y + 29, c, 3)
+            f.text(px(e) + 12, y + 28, lab, 18, weight=700)
+            y += PITCH
+        y += 16
+    # 문턱
+    f.line(px(0.7), 128, px(0.7), bot, INK, 2, "7 5")
+    f.text(px(0.7), 118, "문턱 약 70% — 이 아래면 읽기가 병목 (H800 계산값)", 14.5, "middle", 600)
+    takeaway(f, 700, "요청을 충분히 겹쳐 내면 흩어 읽기도 80%대(추정) · 낮은 값은 흩어짐보다 요청을 덜 겹쳐 낸 구현에서 나옴")
+    save(f)
+
+
+ALL = [b00_row, b01_question, b02_places, b03_units, b04_order, b05_warp_instr, b06_address, b07_block_table,
+       b08_load_life, b09_overlap, b10_indirect, b11_same_frame, b12_worries, b13_total,
+       b14_bandwidth]
 
 if __name__ == "__main__":
     want = sys.argv[1:]

@@ -26,6 +26,7 @@
 | 레지스터 | 스레드마다 따로 가진 값. 주소와 계산 중인 숫자를 둠 |
 | shared memory | SM 안의 작업 공간. CTA 안의 스레드가 같이 씀 |
 | CUDA core · Tensor Core | 일반 연산을 하는 유닛 · 행렬곱만 하는 유닛 |
+| KV 행 | 토큰 1개의 KV 데이터(값 576개). KV cache를 표로 볼 때의 가로 한 줄이고, 계산에서는 K · V 행렬의 row임. 메모리에서는 이어진 656 B임 (0.1절) |
 | 커널 | GPU에서 도는 함수 1개 (예: attention 1번 계산) |
 | CTA (thread block) | 커널을 나눠 맡는 스레드 묶음. SM 1개에서 돎 |
 | warp · lane | 같은 명령을 함께 실행하는 스레드 32개 묶음 · 그 안의 스레드 1개 |
@@ -35,12 +36,28 @@
 | 인덱스 | sparse attention이 고른 토큰의 위치 번호 (page 번호 × 64 + page 안 위치) |
 | 섹터 | 메모리가 데이터를 내주는 최소 단위, 32 B |
 | 지연 · 대역폭 | 요청 1개가 다녀오는 시간 · 1초에 가져올 수 있는 양 |
+| TLB | 주소를 실제 메모리 위치로 바꾼 결과를 기억해 두는 곳. 기억해 둔 범위 밖을 읽으면 느려짐 |
 | TMA | Hopper의 복사 장치. 명령 1개로 규칙적인 사각 타일을 통째 복사 |
 | dense · sparse | 지난 토큰을 전부 읽는 attention · 고른 토큰(2,048개)만 읽는 attention |
 
 ---
 
 ## 0. 질문
+
+### 0.1 먼저 — "KV 행"이란
+
+![KV 행이란 — 토큰 1개의 KV 데이터 한 줄](figures-claude/b00-kv-row.png)
+
+- **KV 행 = 토큰 1개의 KV 데이터:** attention은 지난 토큰마다 값 576개(latent 512개 + 위치 정보 RoPE 64개)를 KV cache에 저장해 둠. 토큰 1개 분량이 "행 1개"임.
+- **① 표로 보면 가로 한 줄:** layer 1개의 KV cache는 "토큰 수 × 576"짜리 표임. 토큰이 1개 늘면 줄이 1개 늘어남. 문맥이 128K면 131,072줄임.
+- **② 계산에서도 행렬의 row임:** attention 계산의 K 행렬이 바로 이 표임. query와 행 1개를 곱하면 그 토큰의 점수 1개가 나옴. 같은 행의 앞 512개는 V로도 씀.
+- **③ 메모리에서는 이어진 656 B:** 행 하나의 값들은 메모리에 나란히 저장됨. FP8로 줄여 저장해서 576개가 656 B를 차지함(BF16 그대로면 1,152 B). 다음 토큰의 행이 바로 뒤에 옴.
+- **"행을 읽는다"는 말:** 토큰 1개의 656 B를 HBM에서 SM으로 가져온다는 뜻임. dense는 모든 행을, sparse는 고른 2,048개 행만 읽음.
+- **헷갈리기 쉬운 말:** "행렬곱"은 matrix 곱셈을 뜻하는 다른 말임. "embedding 행"(5.6절)은 embedding 표의 한 줄로, 같은 뜻임.
+
+※ 출처: [FlashMLA Hopper FP8 sparse 설계 문서](https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/docs/20250929-hopper-fp8-sparse-deep-dive.md)(`head_dim_k = 576` · `head_dim_v = 512` · 토큰 1개 656 B) · 656 B의 구성은 [flashmla-sparse-deep-dive-study-claude.md](flashmla-sparse-deep-dive-study-claude.md) 2.2절
+
+### 0.2 이 문서의 질문
 
 ![이 문서의 질문](figures-claude/b01-question.png)
 
@@ -165,7 +182,8 @@
 - **섹터:** 메모리는 데이터를 32 B 단위로 내줌. 4 B만 필요해도 그 4 B가 든 32 B를 통째로 가져옴.
 - **① 주소가 이어져 있으면:** 가져온 바이트를 전부 씀. 낭비가 없음.
 - **② 4 B씩 32곳에 흩어지면:** 섹터 32개(1,024 B)를 가져와 128 B만 씀. 같은 양을 얻는 데 8배를 가져옴. "흩어 읽기는 비효율적"이라는 말은 주로 이 경우를 가리킴.
-- **③ FlashMLA sparse:** 토큰은 흩어져 있어도, 토큰 하나에서는 64 B를 이어서 읽음. 그래서 ②처럼 나빠지지 않음.
+- **③ FlashMLA sparse:** 토큰은 흩어져 있어도, load 명령 1번이 토큰 하나에서 64 B(섹터 2개 분량)를 이어서 읽음. 이런 명령을 11번 연달아 내서 행 656 B 전체를 읽음. 그래서 ②처럼 나빠지지 않음.
+- **64 B와 656 B:** 64 B는 명령 1번이 토큰 하나에서 읽는 양이고, 토큰 하나의 크기는 656 B임. 행 전체가 이어져 있으므로, 섹터 21개(672 B) 중 마지막 16 B만 버림.
 - **핵심:** 낭비를 정하는 것은 "흩어졌나"가 아니라 "한 곳에서 이어 읽는 양이 섹터(32 B)보다 충분히 큰가"임. KV 행은 656 B라서 충분히 큼.
 
 ※ 출처: [CUDA Best Practices Guide — Coalesced Access to Global Memory](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory)
@@ -257,9 +275,9 @@
 - **① 바이트 낭비 — 작음:** 656 B 행은 섹터 21개(672 B)에 걸침. 낭비는 16 B, 2.4%임(page 시작이 32 B 경계에 맞는다는 가정).
 - **② 주소를 찾는 기다림 — 숨음:** 다음 블록의 인덱스를 미리 읽고, 버퍼 2개로 읽기와 계산을 겹침(4.1절 · 3.2절).
 - **③ 한 번에 못 옮김 — decode에서는 작음:** FlashInfer가 토큰 1개 단위로 흩어 읽는 경우를 dense와 비교해 잼. decode는 1% 이내로 같고, prefill은 약 10% 느림. prefill의 손해는 주소 계산에 레지스터를 써서, 한 번에 처리하는 KV 양을 줄여야 하기 때문임.
-- **④ HBM 대역폭 — 확인되지 않음:** 흩어 읽을 때 HBM 대역폭의 몇 %를 실제로 쓰는지는 공개된 측정값이 없음. H800 추정으로는 약 70% 아래로 떨어지면 읽기가 병목이 됨(5.3절). 직접 재야 하는 값임.
+- **④ HBM 대역폭 — 80%대로 추정:** FlashMLA sparse 커널이 HBM 대역폭의 몇 %를 쓰는지 직접 잰 공개 값은 없음. 비슷한 읽기를 잰 자료로는 약 81 ~ 87%로 추정됨(5.6절). 읽기가 병목이 되는 문턱(약 70%, 5.3절)보다 높음. 실측으로 확인할 값임.
 
-※ 출처: [FlashMLA sparse 코드 (ba89a34)](https://github.com/deepseek-ai/FlashMLA/tree/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/csrc/kernels/sm90/decode/sparse) · [FlashInfer](https://arxiv.org/abs/2501.01005) Appendix B · 계산 근거는 [sparse-kv-gpu-study-claude.md](sparse-kv-gpu-study-claude.md) 부록
+※ 출처: [FlashMLA sparse 코드 (ba89a34)](https://github.com/deepseek-ai/FlashMLA/tree/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/csrc/kernels/sm90/decode/sparse) · [FlashInfer](https://arxiv.org/abs/2501.01005) Appendix B · 계산 근거는 [sparse-kv-gpu-study-claude.md](sparse-kv-gpu-study-claude.md) 부록 · ④의 근거는 5.6절
 
 ### 5.3 크게 비효율적이지 않은 이유
 
@@ -269,10 +287,12 @@
 - **이유 2 — GPU는 원래 겹쳐서 읽음:** 기다림은 warp 수백 개가 요청을 겹쳐 내서 숨김. 흩어 읽기에만 있는 인덱스 기다림도 미리 읽기로 숨김(2.5절 · 4.1절).
 - **이유 3 — dense도 캐시 덕을 보지 않음:** dense든 sparse든 KV 행은 step마다 HBM에서 새로 가져옴. 흩어졌다고 해서 잃는 캐시 이득이 없음(2.4절).
 - **이유 4 — 읽기가 계산 뒤에 숨음:** 그림은 SM 1개가 토큰 1개에 쓰는 시간임. 행렬곱 34 cycle, 변환 25 cycle, HBM 읽기 약 24 cycle임(읽기는 대역폭을 100% 쓴다는 가정의 계산값). 셋은 겹쳐 돌므로 가장 긴 행렬곱이 속도를 정함.
-- **여유:** 읽기 효율이 약 70%로 떨어져야 읽기(24 ÷ 0.7 ≈ 34 cycle)가 행렬곱과 같아짐. 연속 읽기의 실제 효율이 약 90%이므로, 흩어 읽기가 그보다 20%포인트 넘게 나빠져야 병목이 됨.
+- **여유:** 읽기 효율이 약 70%로 떨어져야 읽기(24 ÷ 0.7 ≈ 34 cycle)가 행렬곱과 같아짐. 연속 읽기의 실제 효율이 약 90%이므로, 흩어 읽기가 그보다 20%포인트 넘게 나빠져야 병목이 됨. 공개 측정값으로 추정한 흩어 읽기 효율은 80%대라서 이 문턱을 넘음(5.6절).
 - **이 여유는 MLA의 성질에서 나옴:** MLA decode는 head 128개가 KV 행 하나를 같이 씀. 그래서 읽은 1 B당 해야 할 계산이 많고, 읽기보다 계산이 오래 걸림.
 - **실제로 먼저 막힌 곳:** FlashMLA sparse 커널에서 병목은 읽기가 아니라 FP8 → BF16 변환(50 cycle)이었음. CTA 2개가 변환을 나눠 맡아 25 cycle로 줄인 뒤에야 행렬곱이 가장 긴 일이 됨.
 - **그러면 손해는 어디에 있나:** 스레드(CUDA core)가 주소 계산과 load 명령을 직접 내는 데 있음. 바이트 낭비나 기다림이 아니라 명령 수와 레지스터 사용이 늘어남.
+- **그 손해의 크기 — decode에서는 작음:** 늘어난 일은 읽기 담당 warp(CUDA core)가 하고, 그동안 계산 담당은 Tensor Core로 행렬곱을 함. 그래서 읽기 담당의 일이 행렬곱(34 cycle)보다 짧으면 전체 시간에 드러나지 않음. load 명령은 토큰 1개에 약 1.4번(명령 11번 ÷ 토큰 8개)뿐이고, 읽기 담당의 시간은 대부분 값 512개의 변환(25 cycle)이 차지함. FlashInfer 측정으로도 decode 차이는 1% 이내임.
+- **손해가 드러나는 곳 — prefill:** prefill은 계산 쪽도 레지스터를 많이 씀. 주소 계산에 레지스터를 내주면 한 번에 처리하는 KV 양이 줄어서 약 10% 느려짐(5.2절 ③).
 
 ※ 출처: [FlashMLA Hopper FP8 sparse 설계 문서](https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/docs/20250929-hopper-fp8-sparse-deep-dive.md)(34 · 50 cycle) · 읽기 24 cycle과 70%는 계산값(H800, SM 132개가 HBM 대역폭을 고르게 나눠 쓴다는 가정)
 
@@ -311,19 +331,61 @@
 | 배치가 작을 때 | 겹쳐 낼 요청이 적어서 지연이 드러날 수 있음 | 공개 수치 없음. 실측 대상 |
 | KV 1 B당 계산이 적은 모델 | 읽기가 병목이라, 읽기 효율이 곧바로 속도에 드러남 | FlashInfer decode에서는 1% 이내였음 |
 
-- **주의할 수치:** Intel 논문([2603.13430](https://arxiv.org/abs/2603.13430))은 H200에서 HBM 사용률이 sparse 7.3%, dense 36%라고 보고함. 이 수치는 위 표의 "단순하게 구현할 때"에 해당함. FlashMLA 같은 전용 커널의 효율로 쓰지 않음.
+- **주의할 수치:** Intel 논문([2603.13430](https://arxiv.org/abs/2603.13430))은 H200에서 잰 HBM 사용률이 sparse 7.3%, dense 36%라고 보고함. gather()로 모은 뒤 attention을 돌리는 구현의 값이라, 위 표의 "단순하게 구현할 때"에 해당함. FlashMLA 같은 전용 커널의 효율로 쓰지 않음(5.6절).
 - **다음 세대 GPU:** Blackwell의 TMA는 행 번호 4개를 받아 4행을 한 번에 모으는 기능(gather4)이 있음. "스레드가 직접 읽는" 손해도 줄어드는 방향임.
 
-### 5.6 한 장 정리
+### 5.6 HBM 대역폭은 실제로 얼마나 쓸까 — 공개 측정값
+
+![흩어 읽을 때 HBM 대역폭을 얼마나 쓰나 — 공개 측정값](figures-claude/b14-hbm-bandwidth.png)
+
+- **직접 잰 값은 없음:** FlashMLA sparse 커널이 HBM 대역폭의 몇 %를 쓰는지 잰 공개 자료는 찾지 못함. 대신 비슷한 읽기를 잰 자료로 범위를 좁힘.
+- **HBM이 낼 수 있는 값:** A100에서 모든 warp가 무작위 위치를 읽게 한 실측이 있음. 한 곳에서 256 B씩 읽으면 약 74%, 512 B씩 읽으면 약 84%가 나옴. 한 곳에서 이어 읽는 양이 클수록 최대 대역폭에 가까워짐.
+- **KV 행(656 B)에 대입하면 80%대(추정):** 656 B는 512 B보다 크므로, A100과 같은 비율이면 약 87%로 계산됨. H800은 HBM이 더 빨라 같은 손해가 더 크게 드러날 수 있으므로, 낮게는 약 81%로 잡음.
+- **연속 읽기 · 문턱과 비교:** 연속 읽기(약 90%)보다 3 ~ 9%포인트 낮음. 읽기가 병목이 되는 문턱(약 70%)보다는 10%포인트 넘게 높음.
+- **낮은 값(7 ~ 35%)은 구현에서 나옴:** 같은 512 B 행을 흩어 읽어도 PyTorch의 embedding 조회는 16.5%이고, 위의 전용 측정은 84%임. 차이는 요청을 얼마나 겹쳐 내느냐에 있음(2.5절). embedding 조회는 스레드가 값을 받은 뒤에야 다음 요청을 내고, 동시에 도는 warp도 적음. 미리 읽기를 넣고 warp를 늘리자 약 35%로 2배가 됨.
+- **덩어리가 클수록 유리한 이유:** HBM은 새 위치를 읽을 때마다 그 줄을 여는 준비 동작이 필요함. 한 번 연 곳에서 많이 읽을수록 준비 시간의 비중이 줄어듦(DRAM의 일반 동작에 따른 해석).
+
+| 자료 | GPU | 무엇을 쟀나 | 결과 | 읽는 법 |
+|---|---|---|---|---|
+| FlashMLA dense 설계 문서 | H800 | 연속 KV 읽기 (TMA) | 3,000 GB/s · 최대의 약 90% | 연속 읽기의 기준값 |
+| Walker (2024) | A100 80 GB | 모든 warp가 무작위 위치를 읽음 | 256 B씩 약 1,400 GB/s · 512 B씩 약 1,600 GB/s (이론 약 1,900 GB/s) | 흩어 읽기에서 HBM이 낼 수 있는 값. 덩어리 크기가 KV 행과 가장 비슷함 |
+| 같은 논문 | A100 80 GB | 읽는 영역을 키워 가며 잼 | 영역이 64 GB를 넘으면 속도가 급락함 | TLB가 덮는 범위의 한계 (아래 조건 ③) |
+| Jain 외 (MICRO 2024) | A100 80 GB | PyTorch embedding 조회 (행 512 B · 무작위) | 평균 329.5 GB/s (16.5%) → 미리 읽기 등을 넣은 뒤 699 GB/s (약 35%) | 범용 구현은 요청이 덜 겹쳐서 지연이 드러남 |
+| Levy (Intel, 2026) | H200 | DSA를 gather() 후 attention으로 구현 | HBM 사용률 dense 36.0% · sparse 7.3% | 단순 구현의 값. 모델 · 배치 · top-k는 표에 적혀 있지 않음 |
+| Spatter | P100 · Titan Xp | 8 B 값을 일정 간격으로 띄워 읽음 | 간격 2에서 절반, 간격 4 · 8에서 4분의 1 | 덩어리가 섹터(32 B)보다 작을 때의 낭비 (2.6절 ②) |
+| NVIDIA WholeGraph 블로그 (2024) | A100 8장 | 여러 GPU의 메모리에서 무작위 행을 모음 (행 128 B ~ 4 KB) | 약 260 GB/s로 행 크기와 무관 · NVLink 이론값의 75% | NVLink가 한계인 측정. HBM 효율을 직접 말해 주지는 않음 |
+| FlashInfer Appendix B | — | 토큰 1개 단위로 흩어진 KV로 attention | decode 1% 이내 · prefill 약 10% 느림 | 전체 속도로 본 결과 (5.2절 ③) |
+| Tensor Economics (2026) | H100 | DSA decode 시간 (배치 64 · top-k 2,048) | 측정 시간이 "읽은 바이트 ÷ 3.35 TB/s"와 가깝다고 보고 | 수치 없이 그래프로만 제시함. 문맥 128K에서 흩어 읽는 양은 읽는 바이트의 약 7%뿐임(계산값) |
+
+#### 추정이 맞으려면
+
+| 조건 | FlashMLA sparse에서는 | 확인 상태 |
+|---|---|---|
+| ① 요청이 충분히 겹침 | CTA가 블록마다 load 명령 44번을 연달아 내고, 버퍼 2개로 다음 블록을 미리 읽음 | 코드로 확인. 배치가 작아 일하는 SM이 적으면 달라질 수 있음 |
+| ② 행 656 B가 한 덩어리로 읽힘 | 명령 1번은 행마다 64 B만 읽고, 명령 11번을 연달아 내서 행 전체를 읽음 | 추정. HBM이 64 B 조각을 따로따로 처리한다면 문턱 아래로 내려갈 수 있음 |
+| ③ 읽는 영역이 TLB가 덮는 범위 안에 있음 | A100은 SM 묶음마다 64 GB까지 덮음. KV cache 영역이 이보다 작으면 문제없음 | H100 · H800의 범위는 공개되지 않음 |
+| ④ GPU가 달라도 비율이 비슷함 | 측정은 A100(HBM2e), 대상은 H800(HBM3)임 | 추정. 그래서 81 ~ 87%로 넓게 잡음 |
+
+- **TLB:** GPU는 프로그램이 쓰는 주소를 실제 메모리 위치로 바꿔서 읽음. 최근에 바꾼 결과를 기억해 두는 곳이 TLB임. 기억해 둔 범위 밖을 읽으면 변환을 다시 해야 해서 느려짐. 예전 GPU에서는 2 GB를 넘는 영역을 무작위로 읽으면 약 10배 느려진다는 보고가 있음.
+- **정리:** 공개 측정값으로 보면 흩어진 KV 읽기의 HBM 효율은 80%대로 추정됨. 문턱 70%를 넘으므로 "읽기는 계산 뒤에 숨는다"는 5.3절의 결론과 맞음.
+- **그래도 실측이 필요한 이유:** 조건 ② · ③ · ④는 확인되지 않음. 특히 ②가 틀리면 결론이 바뀜. Nsight Compute로 HBM 사용률을 재면 바로 확인됨([sparse-kv-gpu-study-claude.md](sparse-kv-gpu-study-claude.md) 6장).
+
+※ 출처: [Walker (2024)](https://arxiv.org/abs/2405.11425) §2.1 · [Jain 외 (MICRO 2024)](https://arxiv.org/abs/2410.22249) Table IV · VIII · [Levy (2026)](https://arxiv.org/abs/2603.13430) Table 2 · [Spatter](https://arxiv.org/abs/1811.03743) §5.2 · [NVIDIA WholeGraph 블로그](https://developer.nvidia.com/blog/optimizing-memory-and-retrieval-for-graph-neural-networks-with-wholegraph-part-2) · [Tensor Economics (2026)](https://www.tensoreconomics.com/p/deepseek-sparse-attention-from-first) · [Karnagel 외 (2017)](https://dl.acm.org/doi/10.1145/3076113.3076115)(예전 GPU의 TLB)
+
+※ 계산: Walker의 두 측정값(256 B → 약 74%, 512 B → 약 84%)을 "위치 1곳마다 고정 비용이 붙는다"는 식에 맞추면, 고정 비용은 약 87 B를 더 읽는 것과 같음. 656 B에 넣으면 약 87%임. H800은 대역폭이 1.64배라서 같은 시간의 고정 비용이 약 143 B에 해당하고, 이때 약 81%임. 약 35%는 699 GB/s ÷ 2 TB/s임.
+
+### 5.7 한 장 정리
 
 | 질문 | 답 |
 |---|---|
 | GPU에서 흩어진 KV 읽기는 비효율적인가 | 행 1개당 비용은 dense보다 비쌈. 그러나 잘 짠 커널에서 확인된 손해는 작음 (섹터 낭비 2.4%, decode 속도 차이 1% 이내) |
 | 왜 크게 비효율적이지 않은가 | 행 하나가 656 B로 크고 그 안은 연속임. 기다림은 겹쳐 내기와 인덱스 미리 읽기로 숨김. 읽기는 계산과 겹쳐 돌아서 계산 뒤에 숨음 |
 | 그러면 손해는 어디서 생기나 | TMA를 못 써서 스레드가 주소 계산과 load를 직접 함. 명령과 레지스터를 더 씀 |
+| 그 손해는 얼마나 큰가 | decode에서는 작음. 늘어난 일은 CUDA core가 하고 그동안 Tensor Core가 행렬곱을 하므로, 행렬곱보다 짧으면 드러나지 않음(FlashInfer 측정 1% 이내). prefill에서는 레지스터가 빠듯해 약 10% 느려짐 |
 | FlashMLA에서 실제 병목은 무엇인가 | 읽기가 아니라 FP8 → BF16 변환이었음. 변환을 나눠 맡은 뒤에는 행렬곱임 |
 | dense와 비교하면 어떤가 | 토큰 1개당 약 1.5배 비싸지만(변환 · 고정 비용 포함) 읽는 토큰이 64분의 1임. 문맥 약 3,000토큰부터 sparse가 빠르고, 128K에서는 약 44배 빠름 |
-| 아직 모르는 것은 무엇인가 | 흩어 읽을 때 실제로 쓰는 HBM 대역폭임. 약 70% 아래면 읽기가 병목이 됨(H800 추정). 실측으로 확인할 값임 |
+| 흩어 읽을 때 HBM 대역폭은 얼마나 쓰나 | 직접 잰 공개 값은 없음. 비슷한 읽기를 잰 자료로는 80%대로 추정됨(연속 읽기 약 90%, 병목 문턱 약 70%) |
+| 아직 모르는 것은 무엇인가 | 위 추정이 FlashMLA sparse 커널과 H800에서도 맞는지임. 실측으로 확인할 값임 |
 
 ---
 
@@ -350,3 +412,9 @@
 | [FlashMLA Hopper FP8 sparse 설계 문서](https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/docs/20250929-hopper-fp8-sparse-deep-dive.md) | 656 B 행 · 34 / 50 cycle · sparse 2,048 ≈ dense 3,000 |
 | [FlashMLA dense 설계 문서](https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/docs/20250422-new-kernel-deep-dive.md) | H800 스펙 · TMA 타일 9개 · 3,000 GB/s |
 | [FlashMLA README · 코드 (ba89a34)](https://github.com/deepseek-ai/FlashMLA/tree/ba89a3466e9470ad08ab39738d4e7bb66989e1e7) | 인덱스 형식 · warp 구성 · load 명령 · 인덱스 미리 읽기 |
+| [Walker, Enabling full-speed random access to the entire memory on the A100 GPU (2024)](https://arxiv.org/abs/2405.11425) | 무작위 위치를 256 B · 512 B씩 읽을 때의 대역폭 · TLB 64 GB |
+| [Jain 외, Pushing the Performance Envelope of DNN-based Recommendation Systems Inference on GPUs (MICRO 2024)](https://arxiv.org/abs/2410.22249) | embedding 조회의 HBM 대역폭(16.5% → 약 35%)과 그 이유 |
+| [Levy, Dynamic Sparse Attention: Access Patterns and Architecture (2026)](https://arxiv.org/abs/2603.13430) | H200에서 단순 구현 DSA의 HBM 사용률 |
+| [Spatter (arXiv 1811.03743)](https://arxiv.org/abs/1811.03743) | 8 B 값을 띄워 읽을 때의 대역폭 감소 |
+| [NVIDIA WholeGraph 블로그 Part 2 (2024)](https://developer.nvidia.com/blog/optimizing-memory-and-retrieval-for-graph-neural-networks-with-wholegraph-part-2) | 무작위 행 모으기의 대역폭 |
+| [Tensor Economics, DeepSeek Sparse Attention from First Principles (2026)](https://www.tensoreconomics.com/p/deepseek-sparse-attention-from-first) | H100 DSA decode 시간과 "바이트 ÷ 대역폭" 예측의 비교 |
