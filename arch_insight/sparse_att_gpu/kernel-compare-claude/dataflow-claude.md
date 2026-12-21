@@ -5,8 +5,8 @@
 | **요약** |
 |---|
 | ① **dense와 다른 점:** 고르는 종류는 모두 attention 앞에 색인 점수 · top-k를 더하고, KV는 고른 것만 읽음. attention 계산 폭은 문맥과 관계없이 640 ~ 2,051열로 고정되고, 문맥에 비례하는 일은 색인 키 읽기와 top-k로 옮겨 감. HCA는 고르지 않고 128토큰씩 압축해 전부 읽음 |
-| ② **병목:** 짧은 문맥에서는 attention 커널이 정함. q head가 많은 DSA · CSA는 계산(변환 포함), 적은 MSA · QSA는 읽기가 병목임. 긴 문맥에서는 색인 키 읽기와 top-k가 attention보다 커짐 (LongCat 실측: 1M에서 attention 부분의 90%) |
-| ③ **주의할 점:** q head 수(TP 포함) · KV 형식과 변환 · 읽기 단위(토큰 / 블록) · top-k 시간 · 구현 경로(복사 여부)에 따라 같은 알고리즘도 결과가 크게 달라짐 |
+| ② **병목:** 짧은 문맥에서는 attention 커널이 정함. q head가 많은 DSA · CSA는 계산(변환 포함), 적은 MSA · QSA는 읽기가 병목임. 긴 문맥에서는 색인 키 읽기와 top-k가 attention보다 커짐 (LongCat 실측: 1M에서 attention 부분의 90%). 요청이 적으면 커널마다 남는 고정 시간이 정함 (attention 커널 1번 약 12 ~ 19 µs · top-k 약 14 µs) |
+| ③ **주의할 점:** q head 수(TP 포함) · KV 형식과 변환 · 읽기 단위(토큰 / 블록) · top-k 시간 · 구현 경로(복사 여부 · 커널 수)에 따라 같은 알고리즘도 결과가 크게 달라짐 |
 
 ---
 
@@ -59,23 +59,23 @@
 ![행렬로 본 attention 연산 — GQA (dense) · QSA](figures/q01-matrix.png)
 
 - **dense와 다른 점:** 4토큰 키의 평균을 색인 키(토큰당 64 B)로 써서 4토큰 블록 512개를 고름. 고른 KV는 토큰 1개 · KV head 1개의 K 또는 V(BF16 512 B)씩 읽음 (2,051행 = 2,048 + 채우는 중인 마지막 블록 최대 3행)
-- **병목:** attention은 memory-bound(head 12개 · 읽기가 계산의 23배)라, 흩어 읽기의 HBM 효율이 곧 속도임. 효율은 쿼리 수가 정함 (쿼리 1개 3% → 128 ~ 256개 74 ~ 78%)
-- **주의할 점:** NVIDIA 기본 경로는 고른 KV를 새 버퍼에 복사한 뒤 dense 커널로 읽어 attention 시간이 2.2 ~ 2.9배임 (decode 1스텝 +13%). 요청이 적으면 낮은 효율과 top-k 때문에 dense보다 빨라지는 문맥이 약 200K로 늦어짐 (요청 64개는 약 3.5K · 추정)
+- **병목:** attention은 memory-bound(head 12개 · 읽기가 계산의 23배)라, 흩어 읽기의 HBM 효율이 곧 속도임. 쿼리가 많으면 74 ~ 78%임. 쿼리가 적으면 효율보다 커널 고정 시간(약 12 ~ 19 µs)이 시간을 정함 (쿼리 1개의 읽기는 0.3 ~ 0.6 µs)
+- **주의할 점:** NVIDIA 기본 경로는 고른 KV를 새 버퍼에 복사한 뒤 dense 커널로 읽어 attention 시간이 2.2 ~ 2.9배임 (decode 1스텝 +13%). 요청이 적으면 커널 고정 시간과 top-k 때문에 dense보다 빨라지는 문맥이 약 92K ~ 200K로 늦어짐 (요청 64개는 약 3.5K · 추정)
 
 ---
 
 ## 3. 병목 정리 — 문맥 길이와 요청 수에 따라 옮겨 감
 
-| 종류 | 읽는 양 (dense 대비) | attention 커널 | 흩어 읽기의 영향 | 긴 문맥에서 큰 비용 | 요청이 적을 때 커지는 비용 |
+| 종류 | 읽는 양 (dense 대비) | attention 커널 | 흩어 읽기의 영향 | 긴 문맥에서 큰 비용 | 요청이 적을 때 커지는 비용 (공통: 커널 고정 시간) |
 |---|---|---|---|---|---|
-| DSA | 4K 40% · 128K 12% | compute-bound (변환) | 계산 뒤에 숨음 | 색인 키 읽기 (128K에서 약 70%) | top-k (DSA 측정 없음) |
+| DSA | 4K 40% · 128K 12% | compute-bound (변환) | 계산 뒤에 숨음 | 색인 키 읽기 (128K에서 약 70%) | 선택 단계 (배치 1에서 층마다 약 40 ~ 47 µs) |
 | CSA | 8K 13.5% · 1M 5.7% | compute-bound (변환) | 없음 (TMA gather4) | 색인 키 읽기 · top-k · 압축 | top-k (층 사이 재사용이 손익을 정함) |
-| HCA | 8K 2.3% · 1M 0.8% | compute-bound | 고르지 않음 (전부 연속 읽기) | 압축 엔트리 T/128개 | 없음 |
+| HCA | 8K 2.3% · 1M 0.8% | compute-bound | 고르지 않음 (전부 연속 읽기) | 압축 엔트리 T/128개 | 고정 시간만 (top-k 없음) |
 | MSA | 8K 37.5% · 1M 12.7% | memory-bound | 거의 없음 (블록 9 ~ 16 KiB) | 색인 키 읽기 (KV의 1/8) | top-k (1M에서 MSA 시간의 37%) |
 | MSA2 | — | 계산 ≈ 읽기 (스펙 기준) | 미확인 (커널 비공개) | 색인 키 읽기 · top-k | 미확인 |
-| QSA | 8K 28.2% · 128K 4.7% | memory-bound | 효율이 곧 속도 (쿼리 수가 정함) | 색인 키 읽기 · top-k | 흩어 읽기 효율 (3%) · top-k |
+| QSA | 8K 28.2% · 128K 4.7% | memory-bound | 쿼리가 많으면 74 ~ 78% | 색인 키 읽기 · top-k | attention 커널 약 12 ~ 19 µs · top-k |
 
-| **판정 — 병목은 문맥 길이와 요청 수에 따라 옮겨 감.** 짧은 문맥에서는 attention 커널이 시간을 정하고, q head 수에 따라 계산(DSA · CSA) 또는 읽기(MSA · QSA)가 병목임. 긴 문맥에서는 모든 종류에서 색인 키 읽기와 top-k가 커지고, 요청이 적으면 top-k 고정 시간이 먼저 드러남 |
+| **판정 — 병목은 문맥 길이와 요청 수에 따라 옮겨 감.** 짧은 문맥에서는 attention 커널이 시간을 정하고, q head 수에 따라 계산(DSA · CSA) 또는 읽기(MSA · QSA)가 병목임. 긴 문맥에서는 모든 종류에서 색인 키 읽기와 top-k가 커짐. 요청이 적으면 쿼리 1개의 일이 1 µs 안팎이라, 커널마다 남는 고정 시간과 top-k 고정 시간이 시간을 정함 |
 |---|
 
 ---
@@ -86,10 +86,10 @@
 |---|---|---|
 | KV 1행을 같이 쓰는 q head 수 (GPU 1장 기준) | compute-bound · memory-bound가 이것으로 갈림. TP로 head를 나누면 읽기는 그대로이고 계산만 줄어듦 | 모델 config의 head 수 ÷ TP · 커널이 받는 head 수 |
 | KV 저장 형식과 변환 | 행 크기가 원소 수 × dtype이 아님 (DSA 656 B). FP8 · FP4 → BF16 변환이 compute-bound 커널의 실제 비용임 | 커널의 KV 형식 · 행렬곱 입력 형식 |
-| 읽기 단위와 저장 배치 | 블록째 이어진 KV(MSA 9 ~ 16 KiB)는 연속 읽기 수준이고, 토큰 단위(QSA 512 B)는 쿼리 수에 따라 효율이 3 ~ 78%임 | KV cache 페이지 크기 · 커널이 한 번에 읽는 크기 |
+| 읽기 단위와 저장 배치 | 블록째 이어진 KV(MSA 9 ~ 16 KiB)는 연속 읽기 수준이고, 토큰 단위(QSA 512 B)는 쿼리가 많아도 74 ~ 78%임 | KV cache 페이지 크기 · 커널이 한 번에 읽는 크기 |
 | 색인 키 크기 · top-k 후보 수 | 둘 다 문맥에 비례하고 attention 앞에 그대로 더해짐. top-k는 읽는 바이트로 계산되지 않음 (쿼리 1개 약 14 µs + 후보 1만 개당 약 4.7 µs · B200) | 색인 키 형식 · 후보 단위 (토큰 · 블록) · 층 사이 재사용 비율 |
 | 구현 경로 | 같은 알고리즘도 복사 경로면 attention이 2.2 ~ 2.9배임 (QSA). 커널을 나눈 방식에 따라 숨는 비용이 다름 | attention 커널의 인덱스 입력 · 앞단 복사 커널 유무 · 커널 수 |
-| 쿼리 수 (배치 × 추측 토큰) | 흩어 읽기 효율과 top-k를 나란히 처리하는 정도가 쿼리 수로 정해짐 | 서빙 배치 크기 · MTP 설정 |
+| 쿼리 수 (배치 × 추측 토큰) | 쿼리가 적으면 HBM 효율보다 커널마다 남는 고정 시간이 시간을 정함. split-KV · 직접 읽기 · 커널 합치기로 크게 줄었지만 커널 1번에 약 12 ~ 19 µs가 남음 | 서빙 배치 크기 · MTP 설정 · 층마다 커널 수 · split 수 |
 
 ---
 
@@ -101,6 +101,7 @@
 | [DeepSeek-V4][v4] · [V4.1][v41] · [MSA][msa] · [MSA2][msa2] · [MiniMax-M4][m4] · [MFlashKV][mfkv] · [QSA (Qwen3.8)][qsa] | 구조 · 압축 · 블록 선택 · 1M 속도 · SSD 저장 |
 | [GVR][gvr] · [LongCat][longcat] | top-k 실측 (B200) · 선택 단계 비중 |
 | [SGLang PR #51976][pr51976] · [AMD aiter PR #6670][aiter] | QSA 흩어 읽기 효율 · 복사 경로 · decode 1스텝 시간 |
+| [SGLang PR #45196][pr45196] · [vLLM PR #68842][v68842] · [Multi-layer Indexer][mli] | 소배치 커널 시간 · split-KV · 배치 1 선택 단계 시간 |
 
 [fm-sparse-doc]: https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/docs/20250929-hopper-fp8-sparse-deep-dive.md
 [v4]: https://arxiv.org/abs/2606.19348
@@ -114,3 +115,6 @@
 [longcat]: https://arxiv.org/abs/2608.01662
 [pr51976]: https://github.com/sgl-project/sglang/pull/51976
 [aiter]: https://github.com/ROCm/aiter/pull/6670
+[pr45196]: https://github.com/sgl-project/sglang/pull/45196
+[v68842]: https://github.com/vllm-project/vllm/pull/68842
+[mli]: https://arxiv.org/abs/2611.03768

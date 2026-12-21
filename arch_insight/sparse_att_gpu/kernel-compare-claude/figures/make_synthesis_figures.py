@@ -10,6 +10,8 @@ HBM 효율 요인 (z03): MI355X aiter PR #6670 (쿼리 1개 0.22 → 128개 6.27
 latency 영향 (z10): SGLang PR #51976 (B200 · TP8 · BF16 · 문맥 32K) 쿼리 64 · 256개 직접 읽기 32 · 91 µs · 복사 70 · 262 µs,
   요청 256개 decode 1스텝 직접 읽기 15.44 ms · 복사 17.42 ms · QSA 48층 중 12층. 기준 = 선택한 KV ÷ (8 TB/s × 90%).
 동시 읽기 요청량 (z04): 필요량 = HBM 대역폭 × 왕복 330 ~ 600 ns ÷ SM 수 · 커널 버퍼 DSA 64행 × 656 B · CSA 128행 FP8 · MSA 8단 × 9 KiB.
+쿼리가 적을 때 (z11): SGLang PR #45196 (MI355X TP1 · 배치 1 ~ 128 · 모은 뒤 읽기 vs 직접 읽기 · split-KV)
+  · SGLang PR #51976 (B200 TP8 · 쿼리 64 · 256개). 직선 = 최소제곱 (고정 시간 + 바이트 ÷ 대역폭).
 """
 import sys
 
@@ -209,75 +211,6 @@ def z04_outstanding():
     save(f)
 
 
-def z05_concurrency():
-    """QSA 공개 실측 — 쿼리 수(≈ 배치 크기)를 바꿔 잰 흩어 읽기의 HBM 효율 (MI355X aiter PR · B200 SGLang PR)."""
-    f = Fig("z05-concurrency", 1500, 700)
-    title(f, "QSA 공개 실측 — 쿼리가 많을수록 HBM 효율은 오르고, 커널 시간도 늘어남",
-          "QSA 커널 · 쿼리마다 선택한 KV 2,051개를 512 B씩 흩어 읽음 · memory-bound라 HBM 효율이 곧 속도")
-    PX0, PX1, PY0, PY1 = 120, 880, 200, 540
-    py = (PY1 - PY0) / 100
-
-    def Y(v):
-        return PY1 - v * py
-
-    rx_ = 40
-    for col, dash, lab in ((MEM, "6 4", "연속 읽기 90% (H800 dense 커널)"), (CVT, "3 3", "무작위 512 B씩 84% (A100 실험)")):
-        f.line(rx_, 140, rx_ + 30, 140, col, 2.6, dash)
-        f.text(rx_ + 40, 145, lab, 14, weight=600)
-        rx_ += 40 + text_w(lab, 14) + 30
-    for t in (0, 25, 50, 75, 100):
-        f.line(PX0, Y(t), PX1, Y(t), GRID, 1.1)
-        f.text(PX0 - 10, Y(t) + 5, f"{t}%", 13, "end", color=MUTED)
-    f.line(PX0, Y(90), PX1, Y(90), MEM, 1.8, "6 4")
-    f.line(PX0, Y(84), PX1, Y(84), CVT, 1.8, "3 3")
-    bars = [("쿼리 1개", "MI355X", 0.22 / 8 * 100, "3%", "커널 19 µs*"), ("쿼리 64개", "B200", 53, "53%", "커널 32 µs"),
-            ("쿼리 128개", "MI355X", 6.27 / 8 * 100, "78%", "커널 86 µs*"), ("쿼리 256개", "B200", 74, "74%", "커널 91 µs")]
-    BW_ = 96
-    step = (PX1 - PX0) / len(bars)
-    cxs = []
-    for k, (q, g, v, lab, tm) in enumerate(bars):
-        cx = PX0 + step * (k + .5)
-        cxs.append(cx)
-        f.rect(cx - BW_ / 2, Y(v), BW_, v * py, CVT if v > 5 else GRAY_M, rx=4)
-        if v > 20:
-            f.text(cx, Y(v) + 26, lab, 18, "middle", 700, WHITE)
-        else:
-            f.text(cx, Y(v) - 10, lab, 18, "middle", 700, INK)
-        f.text(cx, PY1 + 26, q, 15, "middle", 700)
-        f.text(cx, PY1 + 47, g, 13.5, "middle", color=MUTED)
-        f.text(cx, PY1 + 70, tm, 13.5, "middle", 700, INK)
-    f.line(PX0, PY0 - 10, PX0, PY1, AXIS, 1.5)
-    f.line(PX0, PY1, PX1, PY1, AXIS, 1.5)
-    # 묶음 설명
-    for (a, b, s, col) in ((0, 1, "쿼리가 적음 → HBM이 쉼", CMP), (2, 3, "쿼리가 많음 → 74 ~ 78%", CVT)):
-        x1, x2 = cxs[a] - BW_ / 2, cxs[b] + BW_ / 2
-        yb = PY1 + 90
-        f.line(x1, yb, x2, yb, col, 2)
-        f.line(x1, yb - 6, x1, yb, col, 2)
-        f.line(x2, yb - 6, x2, yb, col, 2)
-        f.text((x1 + x2) / 2, yb + 24, s, 14.5, "middle", 700, col)
-
-    # 오른쪽: 읽는 법 (짧게)
-    CX, CW = 930, 530
-    card(f, CX, 118, CW, 370, WHITE, BOX_E)
-    f.text(CX + 24, 154, "그림 읽는 법", 18, weight=700)
-    y = 194
-    for h, t in (("막대", "읽은 바이트 ÷ (커널 시간 × HBM 스펙)"),
-                 ("효율 ↑", "쿼리 1개당 시간이 줄어듦"),
-                 ("", "커널 시간은 읽는 양만큼 늘어남"),
-                 ("쿼리 수", "≈ 배치 크기 × 요청당 쿼리 토큰 수"),
-                 ("측정", "MI355X: AMD 커널 (aiter PR #6670)"),
-                 ("", "B200: SGLang 커널 (PR #51976)")):
-        if h:
-            y += 8
-            f.text(CX + 24, y, h, 14.5, weight=700, color=CVT)
-        f.text(CX + 120, y, t, 14.5)
-        y += 34
-    f.text(CX + 24, y + 14, "* MI355X 시간 = 읽은 바이트 ÷ 대역폭 환산", 13.5, color=MUTED)
-    f.text(CX + 24, y + 38, "B200 쿼리 1 ~ 32개는 공개 실측 없음", 13.5, color=MUTED)
-    save(f)
-
-
 def z08_topk():
     """top-k (radix select) 개념도 — 비트를 나눠 히스토그램으로 k번째 값이 든 칸만 남기며 좁힘 (GVR 논문 §2.2 · vLLM top-k)."""
     f = Fig("z08-topk", 1500, 510)
@@ -388,17 +321,23 @@ def z00_flow():
                              ("연속 읽기 수준 (추정)", "9 ~ 16 KiB · 읽기 버퍼 충분", G_),
                              ("약 1.04배", "1M: 속도 7.6배 · 읽는 양 7.9배", G_)]),
             ("QSA", "B200", [("memory-bound", "읽기가 계산의 23배", O_),
-                             ("쿼리 128개 이상 74 ~ 78%", "쿼리 1개 3%", O_),
+                             ("쿼리 128개 이상 74 ~ 78%", "512 B 토큰 단위 · 읽기 버퍼 충분", Y_),
                              ("1.2 ~ 1.7배", "쿼리 256개 1.2배 · 64개 1.7배", Y_)])]
     NX, NW, CW, CG = 40, 150, 318, 30
     cx = [NX + NW + 14 + i * (CW + CG) for i in range(3)]
     SX = cx[2] + CW + CG
     SW = 1460 - SX
     HY, HH, RY, RH, RG = 150, 84, 248, 84, 10
-    H = RY + len(rows) * (RH + RG) - RG + 40
+    BY = RY + len(rows) * (RH + RG) + 6          # 아래 띠: 요청이 적을 때
+    H = BY + 76 + 30
     f = Fig("z00-flow", 1500, H)
     title(f, "분석 흐름 — 흩어 읽기가 latency로 이어지는 3단계와 종류별 결과",
-          "decode · 층 1개 · 왼쪽에서 오른쪽으로 읽음 · 선택 단계는 비교용")
+          "decode · 층 1개 · 왼쪽에서 오른쪽으로 읽음 · 선택 단계는 비교용 · 아래 띠는 요청이 적을 때")
+    f.rect(NX, BY, 1460 - NX, 76, HL, HL_E, 10, 1.5)
+    f.text(NX + 20, BY + 32, "요청이 적을 때 (모든 종류)", 17, weight=700, color=CVT)
+    f.text(NX + 20, BY + 58, "쿼리 1개의 일이 1 µs 안팎이라, HBM 효율이 아니라 커널마다 남는 고정 시간이 시간을 정함", 14.5)
+    f.text(1440, BY + 32, "attention 커널 1번 약 12 ~ 19 µs · top-k 약 14 µs", 16.5, "end", 700, CMP)
+    f.text(1440, BY + 58, "QSA 공개 실측 · 다른 종류는 추정", 13.5, "end", color=MUTED)
     legend(f, 40, 124, [(IDX, "영향 작음"), (CVT, "중간"), (CMP, "영향 큼"), (MUTED, "미확인")])
     for i, (nm, sb) in enumerate(stages):
         card(f, cx[i], HY, CW, HH, BOX, BOX_E)
@@ -505,8 +444,98 @@ def z10_latency():
     save(f)
 
 
-ALL = [z00_flow, z01_shapes, z02_balance, z03_read_unit, z04_outstanding, z05_concurrency, z08_topk, z09_topk_time,
-       z10_latency]
+# 소배치 (z11): QSA decode attention 커널 · 쿼리 수별 커널 시간 (공개 실측)
+SB_ROWS = (1, 4, 16, 64, 128)
+SB_OLD = (89.6, 97.6, 112.4, 202.6, 344.4)     # MI355X TP1 · 모은 뒤 읽기 (Triton gather + decode) · SGLang PR #45196
+SB_NEW = (16.6, 17.2, 25.3, 59.7, 100.9)       # MI355X TP1 · 직접 읽기 · split-KV (FlyDSL) · 같은 PR
+SB_MI_MB = 2051 * 2048 / 1e6                   # MI355X TP1: 쿼리 1개 = 2,051 × (KV head 2개 × 512 B) ≈ 4.2 MB
+SB_B200 = ((64, 32), (256, 91))                # B200 TP8 · 직접 읽기 · SGLang PR #51976
+SB_B_MB = 2051 * 1024 / 1e6                    # B200 TP8: 쿼리 1개 = 2,051 × 1,024 B ≈ 2.1 MB
+
+
+def _fit(xs, ys):
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    k = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs)
+    return my - k * mx, k                       # 고정 시간 (µs) · µs/MB
+
+
+def z11_small_batch():
+    """소배치 — 왼쪽: 구현 개선 전후 커널 시간 (MI355X), 오른쪽: 현재 커널 시간 = 고정 시간 + 바이트 ÷ 대역폭."""
+    f = Fig("z11-small-batch", 1500, 700)
+    title(f, "쿼리가 적을 때 — 구현으로 크게 줄었고, 커널마다 고정 시간이 남음",
+          "QSA decode attention 커널 · 공개 실측 · KV BF16 · 쿼리마다 선택한 KV 2,051개 · 쿼리 수 ≈ 배치 크기")
+    # 왼쪽: 이전 경로 vs 현재 커널
+    card(f, 40, 110, 700, 460, WHITE, BOX_E)
+    f.text(64, 146, "커널 시간 — 이전 경로와 현재 커널 (MI355X)", 18, weight=700)
+    legend(f, 64, 182, [(GRAY_M, "이전: 모은 뒤 읽기"), (MEM, "현재: 직접 읽기 · split-KV")], 14, 26)
+    BX0, PX = 170, 470 / 350
+    y = 214
+    for r, old, new in zip(SB_ROWS, SB_OLD, SB_NEW):
+        f.text(64, y + 32, f"쿼리 {r}개", 15, weight=700)
+        f.rect(BX0, y, old * PX, 22, GRAY_M, rx=3)
+        f.text(BX0 + old * PX + 8, y + 17, f"{old:.0f} µs", 13.5, color=MUTED)
+        f.rect(BX0, y + 26, new * PX, 22, MEM, rx=3)
+        f.text(BX0 + new * PX + 8, y + 43, f"{new:.1f} µs · {old / new:.1f}배 빠름", 14, weight=700)
+        y += 66
+    f.text(64, 556, "SGLang PR 실측 · TP1 · CUDA graph · 캐시에 없는 KV를 읽음", 13, color=MUTED)
+
+    # 오른쪽: 시간 vs 읽은 바이트
+    RX, RW = 770, 690
+    card(f, RX, 110, RW, 460, WHITE, BOX_E)
+    f.text(RX + 24, 146, "현재 커널 — 시간 = 고정 시간 + 읽는 바이트 ÷ 대역폭", 18, weight=700)
+    PX0, PX1, PY0, PY1 = RX + 76, RX + RW - 30, 226, 486
+    XM, YM = 560, 120
+
+    def X(mb):
+        return PX0 + mb / XM * (PX1 - PX0)
+
+    def Y(us):
+        return PY1 - us / YM * (PY1 - PY0)
+
+    for t in (0, 30, 60, 90, 120):
+        f.line(PX0, Y(t), PX1, Y(t), GRID, 1.1)
+        f.text(PX0 - 10, Y(t) + 5, f"{t}", 13, "end", color=MUTED)
+    for t in (0, 100, 200, 300, 400, 500):
+        f.text(X(t), PY1 + 22, f"{t}", 13, "middle", color=MUTED)
+    f.text(PX0 - 10, PY0 - 14, "µs", 13, "end", 600, MUTED)
+    f.text(PX1, PY1 + 44, "읽은 KV (MB)", 13, "end", 600, MUTED)
+    f.line(PX0, PY0 - 6, PX0, PY1, AXIS, 1.5)
+    f.line(PX0, PY1, PX1, PY1, AXIS, 1.5)
+    # 고정 시간 없이 90%로 읽을 때
+    f.line(X(0), Y(0), X(XM), Y(XM / 7.2), MUTED, 2, "6 4")
+    mi = [(r * SB_MI_MB, t) for r, t in zip(SB_ROWS, SB_NEW)]
+    b2 = [(q * SB_B_MB, t) for q, t in SB_B200]
+    fits = []
+    for pts, col in ((mi, CVT), (b2, MEM)):
+        c0, k = _fit([p[0] for p in pts], [p[1] for p in pts])
+        fits.append((c0, k))
+        f.line(X(0), Y(c0), X(XM), Y(c0 + k * XM), col, 2.2)
+        for mb, t in pts:
+            f.raw(f'<circle cx="{X(mb):.1f}" cy="{Y(t):.1f}" r="7" fill="{col}" stroke="#ffffff" stroke-width="2"/>')
+    lx = RX + 24
+    for col, dash, lab in ((CVT, None, "MI355X (쿼리 1 ~ 128개)"), (MEM, None, "B200 (쿼리 64 · 256개)"),
+                           (MUTED, "6 4", "고정 시간 없이 스펙의 90%")):
+        f.line(lx, 177, lx + 26, 177, col, 3 if not dash else 2, dash)
+        f.text(lx + 34, 182, lab, 13.5)
+        lx += 34 + text_w(lab, 13.5) + 22
+    (cm, km), (cb, kb) = fits
+    # 절편 설명
+    arrow(f, X(40), Y(84), X(4), Y((cm + cb) / 2) - 8, INK, 1.6)
+    f.text(X(14), Y(104), f"고정 시간 약 {cb:.0f} ~ {cm:.0f} µs (직선이 0 MB에서 만나는 값)", 15, weight=700)
+    f.text(X(14), Y(104) + 22, f"쿼리 1개: 90%로 읽으면 {SB_MI_MB / 7.2:.1f} µs인데 실측 {SB_NEW[0]} µs", 13.5, color=AXIS)
+    f.text(RX + 24, 556, f"기울기 = 스펙(8 TB/s)의 MI355X {1 / km / 8 * 100:.0f}% · B200 {1 / kb / 8 * 100:.0f}% · "
+           f"쿼리 1개가 읽는 KV: MI355X {SB_MI_MB:.1f} MB · B200 {SB_B_MB:.1f} MB", 13, color=MUTED)
+
+    card(f, 40, 592, 1420, 88, BOX, BOX_E)
+    f.text(64, 630, "쿼리가 적으면 커널 시간의 대부분이 고정 시간임 — 읽기 효율이 낮은 것처럼 보이는 이유", 20, weight=700)
+    f.text(64, 660, f"쿼리 1개: 읽은 {SB_MI_MB:.1f} MB ÷ ({SB_NEW[0]} µs × 8 TB/s) = 약 {SB_MI_MB / SB_NEW[0] / 8 * 100:.0f}% · "
+           "고정 시간은 커널 실행 · 합치기 커널 · 인덱스 → 주소 → KV의 차례 대기로 추정", 15, weight=600, color=MUTED)
+    save(f)
+
+
+ALL = [z00_flow, z01_shapes, z02_balance, z03_read_unit, z04_outstanding, z08_topk, z09_topk_time,
+       z10_latency, z11_small_batch]
 
 if __name__ == "__main__":
     want = sys.argv[1:]
