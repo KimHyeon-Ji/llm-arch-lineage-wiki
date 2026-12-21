@@ -20,7 +20,7 @@ from make_report_figures import (CTX, read_bytes, kv_need, FLOP_ROW, H800_BW, H8
                                  grid, dim, junc, wbox, tag, tagc, route, rich, row_y)
 
 WHITE = "#ffffff"
-D_IDX, D_KVB = 132, 1152                 # 색인 키 행 · Full MLA KV 행 (BF16) 바이트
+D_IDX = 132                              # 색인 키 행 바이트 (FP8 128 + scale 4)
 
 
 def cells(f, x, y, n, w, h, gap, fill_of, rx=2):
@@ -202,9 +202,9 @@ HYP = [("바이트 낭비", MEM, ["32 B 단위로 와서", "필요보다 많이 
         "해당 없음", IDX_L),
        ("주소 대기", IDX, ["인덱스 → 행 순서로", "HBM을 두 번 기다림"], ["다음 블록 인덱스를", "미리 읽어 겹침"],
         "구현으로 해소", IDX_L),
-       ("옮기는 방법", CVT, ["TMA를 못 써서", "스레드가 직접 옮김"], ["일은 늘지만 계산과 겹침", "decode 차이 1% 이내"],
+       ("옮기는 방법", CVT, ["TMA를 못 써서", "스레드가 직접 옮김"], ["일은 늘지만", "계산과 겹쳐 숨음"],
         "손해 작음", CVT_L),
-       ("HBM 대역폭", CMP, ["흩어 읽으면", "HBM 속도가 떨어짐"], ["사용률 29%", "계산이 속도를 정함"],
+       ("HBM 대역폭", CMP, ["흩어 읽으면", "HBM 속도가 떨어짐"], ["사용률 29% 이하", "계산이 속도를 정함"],
         "병목 아님 (실측 전)", IDX_L)]
 
 
@@ -361,7 +361,7 @@ def s07_hbm():
     r_bf16, r_fp8 = rd(1152), rd(656)
     f = Fig("s07-hbm", 1500, 590)
     title(f, "행 1개를 처리하는 시간 — 계산과 읽기 중 긴 쪽이 속도를 정함",
-          "H800 · 요청 1개 · head 128개 · 계산: 실용 최대 865 TFLOPS (DSA는 실제 410) · 읽기: HBM 최대 3,350 GB/s")
+          "H800 · 요청 1개 · head 128개 · query 1개 · 계산: 실용 최대 865 TFLOPS (DSA는 공개 성능 410) · 읽기: HBM 최대 3,350 GB/s")
     lx = 40
     for fill, edge, dash, lab in ((CMP, "none", None, "행렬곱"), (CVT, "none", None, "FP8 변환 등"),
                                   (MEM, "none", None, "HBM 읽기"), (WHITE, AXIS, "5 4", "여유 (HBM 쉬는 시간)")):
@@ -412,17 +412,19 @@ def s07_hbm():
 
 # ---------------------------------------------------------------- 4. 결론
 def s08_total():
-    """문맥 길이별 시간 (요청 1개 · 층 1개 · decode 1스텝). 단위 = dense가 행 1개를 처리하는 시간.
-    dense 커널 = T. DSA 커널 = min(T, 2,048) × 1.46 (설계 문서: sparse 2,048토큰 ≈ dense 약 3,000토큰).
-    색인 키 읽기 (추정) = T × 132 / 1,152 — 연속 읽기라 dense와 같은 대역폭으로 읽는다고 봄. top-k 시간은 제외."""
-    cost, idx = 3000 / 2048, D_IDX / D_KVB
+    """문맥 길이별 시간 (요청 1개 · 층 1개 · decode 1스텝 · 공개 측정 조건: 배치 128 · head 128 · query 2개).
+    단위 = dense가 행 1개를 처리하는 시간 (이 조건에서 dense도 계산이 정함: 2 × 278,528 FLOP ÷ 650 TFLOPS = 0.86 ns).
+    dense 커널 = T. DSA 커널 = min(T, 2,048) × 1.46 (설계 문서: 문맥 약 3,000에서 dense와 실행 시간이 비슷함).
+    색인 키 읽기 (추정) = 행마다 132 B ÷ 3,000 GB/s = 0.044 ns → dense 행 1개 시간의 약 5%. top-k 시간은 제외."""
+    cost = 3000 / 2048
+    idx = (D_IDX / 3000e9) / (2 * FLOP_ROW / 650e12)
     dense = lambda t: t
     ker = lambda t: min(t, 2048) * cost
     tot = lambda t: ker(t) + idx * t
     BE = 3000                                             # 커널만 볼 때 손익 분기
     f = Fig("s08-total", 1500, 590)
     title(f, "문맥 길이에 따른 attention 시간 — 약 3,000토큰부터 DSA가 빠름",
-          "H800 · 요청 1개 · FlashMLA 커널 성능 기준 · 색인 키 읽기는 읽는 양으로 추정 · top-k 시간은 제외")
+          "H800 · 요청 1개 기준 (공개 측정 조건: 배치 128 · query 2개) · 색인 키 읽기는 읽는 양으로 추정 · top-k 시간은 제외")
     lx = 40
     for c, dash, lab in ((MEM, None, "Full MLA (dense) 커널"), (CMP, None, "DSA 커널 (흩어진 KV 읽기)"),
                          (IDX, "7 5", "DSA 커널 + 색인 키 읽기")):
