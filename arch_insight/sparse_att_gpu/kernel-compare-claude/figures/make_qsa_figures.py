@@ -6,6 +6,7 @@
 수치: Qwen3.8-Flash-Next config (q head 24 · KV head 2 · head 256 · 색인 4 × 128 · 4토큰 → 색인 키 1개 ·
 고르는 블록 512개 = 2,048토큰 + 끝 3토큰 = 2,051), SGLang 9aa213f (KV BF16 기본 · 색인 키 BF16 64 B/토큰),
 B200 실측: SGLang PR #51976 (층 1개 · TP8 · BF16 · 문맥 32K), MI355X 실측: ROCm aiter PR #6670 (토큰마다 무작위 위치).
+비교 (q06): A100 무작위 512 B씩 84% (Walker 2024) · H800 FlashMLA dense 3,000 GB/s = 90%.
 """
 import sys
 
@@ -95,16 +96,19 @@ def q05_copy():
 
 
 def q06_concurrency():
-    rows = [("MI355X · 쿼리 행 1개", "BF16 · 토큰마다 무작위 위치 · 0.22 TB/s", [(0.22 / 8 * 100, CMP)], "3%", False),
-            ("MI355X · 쿼리 행 128개", "BF16 · 같은 조건 · 6.27 TB/s", [(6.27 / 8 * 100, MEM)], "78%", True),
-            ("MI355X · 쿼리 행 128개 · FP8", "읽는 양 절반 · 3.95 TB/s (시간은 20%만 줄어듦)", [(3.95 / 8 * 100, MEM)], "49%", False),
-            ("B200 · 쿼리 행 64개", "BF16 · 제자리 읽기 · 4.2 TB/s (환산)", [(64 * SEL * 1024 / 32e-6 / 8e12 * 100, MEM)],
-             f"{64 * SEL * 1024 / 32e-6 / 8e12 * 100:.0f}%", False),
-            ("B200 · 쿼리 행 256개", "BF16 · 제자리 읽기 · 5.9 TB/s (환산)", [(256 * SEL * 1024 / 91e-6 / 8e12 * 100, MEM)],
-             f"{256 * SEL * 1024 / 91e-6 / 8e12 * 100:.0f}%", True)]
-    hbars("q06-concurrency", "동시에 읽는 행 수에 따른 HBM 읽기 속도 — HBM 스펙 대비 %",
-          "QSA sparse decode 커널 실측 · 2,051토큰 · 덩어리 = 토큰 1개 · KV head 1개의 K 또는 V (BF16 512 B) · 두 GPU 모두 HBM 스펙 8 TB/s",
-          rows, 100, (0, 25, 50, 75, 100), lambda t: f"{t}%", lab_w=520, h_row=64)
+    b64 = 64 * SEL * 1024 / 32e-6 / 8e12 * 100
+    b256 = 256 * SEL * 1024 / 91e-6 / 8e12 * 100
+    rows = [("비교 · 연속 읽기", "H800 · FlashMLA dense 커널의 KV 읽기 · 개발사 공개 수치 3,000 GB/s", [(90, MEM)], "90%", False),
+            ("비교 · 무작위 위치를 512 B씩", "A100 · GPU 전체가 요청을 가득 겹쳐 냄 · 범위 64 GB 이하 (Walker 2024)", [(84, CVT)], "84%", False),
+            ("MI355X · 쿼리 행 1개", "BF16 · 토큰마다 무작위 위치 · 0.22 TB/s · 걸어 둔 요청이 적음", [(0.22 / 8 * 100, GRAY_M)], "3%", False),
+            ("MI355X · 쿼리 행 128개", "BF16 · 같은 조건 · 6.27 TB/s", [(6.27 / 8 * 100, CVT)], "78%", True),
+            ("MI355X · 쿼리 행 128개 · FP8", "덩어리 256 B · 읽는 양 절반 · 3.95 TB/s (시간은 20%만 줄어듦)", [(3.95 / 8 * 100, CVT)], "49%", False),
+            ("B200 · 쿼리 행 64개", "BF16 · 제자리 읽기 · 4.2 TB/s (환산)", [(b64, CVT)], f"{b64:.0f}%", False),
+            ("B200 · 쿼리 행 256개", "BF16 · 제자리 읽기 · 5.9 TB/s (환산)", [(b256, CVT)], f"{b256:.0f}%", True)]
+    hbars("q06-concurrency", "QSA가 고른 KV를 읽을 때의 HBM 효율 — 공개 실측과 비교",
+          "막대 = 그 GPU의 HBM 스펙 대비 실제 읽기 속도 · QSA 덩어리 = 토큰 1개 · KV head 1개의 K 또는 V (BF16 512 B) · 2,051토큰 · 두 GPU 모두 HBM 스펙 8 TB/s",
+          rows, 100, (0, 25, 50, 75, 100), lambda t: f"{t}%", lab_w=560, h_row=64,
+          legend_items=[(MEM, "연속 읽기 (비교)"), (CVT, "흩어 읽기"), (GRAY_M, "흩어 읽기 · 걸어 둔 요청이 적음")])
 
 
 ALL = [q01_matrix, q02_bytes, q03_verdicts, q04_time, q05_copy, q06_concurrency]
