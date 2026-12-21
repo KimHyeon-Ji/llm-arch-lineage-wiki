@@ -18,6 +18,7 @@ from make_figures import FONT  # noqa: E402
 from make_report_figures import (CTX, read_bytes, kv_need, FLOP_ROW, H800_BW, H800_TF_REAL,  # noqa: E402
                                  T, NT, GAPR, SEL, LOW, PROB, TOK, XIN,
                                  grid, dim, junc, wbox, tag, tagc, route, rich, row_y)
+from make_dataflow_figures import convert_chip  # noqa: E402
 
 WHITE = "#ffffff"
 D_IDX = 132                              # 색인 키 행 바이트 (FP8 128 + scale 4)
@@ -59,7 +60,7 @@ def _panel_s(f, py, sparse):
         wbox(f, 120, TM)
         arrow(f, 169, TM, 191, TM, INK, 1.8)
         grid(f, 196, TM - 15, 3, 2, IDX)
-        f.text(206, TM + 34, "색인 q", 12.5, "middle", 600, MUTED)
+        f.text(206, TM + 34, "색인 q (head 64)", 12.5, "middle", 600, MUTED)
         f.text(236, TM + 7, "×", 20, "middle", 700)
         dim(f, 276, TT, 276, TT + 252, "T행", TOK, 700)
         grid(f, 288, TT, NT, 2, IDX, gap_r=GAPR)
@@ -92,6 +93,7 @@ def _panel_s(f, py, sparse):
         grid(f, 780, TM - 25, 5, 9, MEM, base=.92, div_c=8)
         tagc(f, XJ, TM + 48, 4, "고른 KV")
         rich(f, XJ, TM + 66, [("[", MUTED, 400), ("2,048", TOK, 700), (" × 576]", MUTED, 400)], 12.5, "middle")
+        convert_chip(f, 832, TM + 74, ["FP8 →", "BF16 변환"])          # 행 656 B를 계산 전에 BF16으로 바꿈
         route(f, [(XJ, TM - 30), (XJ, yq + 13)], MEM, 2)
         arrow(f, 875, TM, XA - 13, TM, MEM, 2)
     else:
@@ -141,7 +143,7 @@ def s01_matrix():
     py0 = 140
     f = Fig("s01-matrix", 1500, py0 + 2 * PHS + 18 + 24)
     title(f, "행렬로 본 attention 연산 — Full MLA와 DSA",
-          f"층 1개 · decode 1스텝 · T = 지난 토큰 수 (문맥 128K면 {T:,}) · 칸 수는 줄여 그림")
+          f"층 1개 · decode 1스텝 · T = 지난 토큰 수 (문맥 128K면 {T:,}) · 칸 수는 줄여 그림 · 576 중 마지막 64 = RoPE")
     y, x = 118, 42
     for a in (.9, .13):                                           # 읽는 법 (한 줄)
         f.raw(f'<rect x="{x}" y="{y - 12}" width="13" height="13" rx="2" fill="{MEM}" fill-opacity="{a}"/>')
