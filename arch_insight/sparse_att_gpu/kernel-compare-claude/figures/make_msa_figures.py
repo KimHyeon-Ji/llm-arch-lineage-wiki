@@ -16,7 +16,7 @@ G = HQ // HKV                            # KV head 1개를 같이 쓰는 q head 
 BLK, TOPK = 128, 16
 KV_TOK = HKV * 2 * D                     # 토큰 1개 · K + V · KV head 4개 · FP8 = 1,024 B
 IDX_TOK = 128                            # 색인 키 1개 (FP8 128폭, vLLM M3.1 설명: KV의 1/8)
-SEL_B = HKV * TOPK * BLK * 2 * D         # 쿼리 토큰 1개가 읽는 고른 KV = 2 MiB
+SEL_B = HKV * TOPK * BLK * 2 * D         # 쿼리 토큰 1개가 읽는 선택한 KV = 2 MiB
 FP4_TOK = HKV * 2 * 9216 / BLK           # NVFP4: 576 B
 FLOP_T = HKV * G * 2 * (D + D)           # 토큰 1개 · KV head 4개 = 32,768 FLOP
 FLOP_T2 = 128 * 2 * (256 + 192)          # MSA2: 114,688 FLOP
@@ -29,23 +29,23 @@ def m01_matrix():
                out_label="출력 [16 × 128]", proj_label="KV head 4개 몫을 모아 출력 투영 → y",
                kv=dict(label="K · V cache [T × 256]", rows="T행", kv_split=("K 128", "V 128")),
                read_pill="연속 읽기 · T행 전부", cols_label="T열", kcol="T")
-    msa = dict(name="MSA", sub="MiniMax-M3 · KV head마다 128토큰 블록 16개를 고름", mode="block",
+    msa = dict(name="MSA", sub="MiniMax-M3 · KV head마다 128토큰 블록 16개를 선택함", mode="block",
                q_dim="128", q_label="쿼리 q [16 × 128]", heads="16",
                out_label="출력 [16 × 128]", proj_label="KV head 4개 몫을 모아 출력 투영 → y",
                idx=dict(keys="색인 키", keys_shape="[T × 128]", rows="T행", score="블록 점수",
                         score_shape="[T/128]", topk="top-k 블록", topk_shape="[16]", q_note="색인 q",
                         read="연속 읽기 · T행", tok_keys=True),
                kv=dict(label="K · V cache [T × 256]", rows="T행", kv_split=("K 128", "V 128")),
-               sel_name="고른 블록 16개", sel_shape=[("[", MUTED, 400), ("2,048", TOK, 700), (" × 256]", MUTED, 400)],
+               sel_name="선택 블록 16개", sel_shape=[("[", MUTED, 400), ("2,048", TOK, 700), (" × 256]", MUTED, 400)],
                read_pill="블록 단위 읽기 · 2,048행", cols_label="2,048열", kcol="2,048", dense_note="dense는 T열")
-    msa2 = dict(name="MSA2", sub="MiniMax-M4 · head 128개가 KV 1개를 같이 씀 · 16토큰 블록 128개를 고름", mode="block",
+    msa2 = dict(name="MSA2", sub="MiniMax-M4 · head 128개가 KV 1개를 같이 씀 · 16토큰 블록 128개를 선택함", mode="block",
                 q_dim="256", q_label="쿼리 q [128 × 256]", q_div=7, heads="128",
                 out_label="출력 [128 × 192]", proj_label="출력 투영 → y",
                 idx=dict(keys="색인 키", keys_shape="[T/4 × 128]", rows="T/4행 (4토큰 → 1)", score="블록 점수",
                          score_shape="[T/16]", topk="top-k 블록", topk_shape="[128]", q_note="색인 q 16",
                          read="연속 읽기 · T/4행 (FP4)", tok_keys=True),
                 kv=dict(label="KV cache [T × 256] · K = V", rows="T행", dim="256", div=7),
-                sel_name="고른 블록 128개", sel_shape=[("[", MUTED, 400), ("2,048", TOK, 700), (" × 256]", MUTED, 400)],
+                sel_name="선택 블록 128개", sel_shape=[("[", MUTED, 400), ("2,048", TOK, 700), (" × 256]", MUTED, 400)],
                 read_pill="블록 단위 읽기 · 2,048행", cols_label="2,048열", kcol="2,048", dense_note="dense는 T열")
     matrix_fig("m01-matrix", "행렬로 본 attention 연산 — GQA (dense) · MSA · MSA2",
                "층 1개 · decode 1스텝 · 쿼리 토큰 1개 · T = 지난 토큰 수 · GQA · MSA는 KV head 1개 몫 · 블록 1개 = 4칸으로 줄여 그림",
@@ -61,29 +61,29 @@ def m02_bytes():
 
     bytes_bars("m02-read-bytes", "스텝마다 읽는 캐시 양 — 같은 문맥의 GQA (dense) = 100%",
                "MiniMax-M3 · 층 1개 · decode 1스텝 · 쿼리 토큰 1개 · KV FP8 (토큰마다 1,024 B) · 색인 키 FP8 128 B · 요청 수가 달라도 비율은 같음",
-               [(MEM, "GQA · KV 전부 (연속)"), (IDX, "MSA · 색인 키 (연속)"), (CMP, "MSA · 고른 블록 64개 = 2 MiB (블록 단위)")],
+               [(MEM, "GQA · KV 전부 (연속)"), (IDX, "MSA · 색인 키 (연속)"), (CMP, "MSA · 선택한 블록 64개 = 2 MiB (블록 단위)")],
                ctxs, "GQA", segs, h=560,
-               note="고른 블록 = KV head 4개 × 16블록 · 문맥 4K에서는 T행의 절반을 고름")
+               note="선택한 블록 = KV head 4개 × 16블록 · 문맥 4K에서는 T행의 절반을 선택함")
 
 
 def m03_verdicts():
-    verdict_cards("m03-added-ops", "GQA (dense)에 더해진 연산 — 숨겼는지",
+    verdict_cards("m03-added-ops", "GQA (dense) 대비 추가 연산 — 처리 방식",
                   "MSA 층 · decode 1스텝 · 기준: MSA 저장소 nv_dev 브랜치의 B200 sparse decode 커널 (KV NVFP4) · 논문 · vLLM 설명",
-                  [("더해진 연산 1", "색인 점수", IDX, ["색인 키 T줄 전부 읽음", "토큰마다 128 B"],
+                  [("추가 연산 1", "색인 점수", IDX, ["색인 키 T줄 전부 읽음", "토큰마다 128 B"],
                     ["별도 커널", "16K부터 KV보다 많이 읽음"], "숨기지 못함", CMP_L),
-                   ("더해진 연산 2", "top-k", IDX, ["블록 T/128개 중", "16개 · KV head마다"],
+                   ("추가 연산 2", "top-k", IDX, ["블록 T/128개 중", "16개 · KV head마다"],
                     ["별도 커널", "후보가 적음 (1M → 8,192)"], "숨기지 못함 · 작음", CVT_L),
-                   ("더해진 연산 3", "블록 읽기", CMP, ["고른 블록 16개", "K · V 각 16 KiB 연속"],
+                   ("추가 연산 3", "블록 읽기", CMP, ["선택한 블록 16개", "K · V 각 16 KiB 연속"],
                     ["블록 1개 = TMA 1번", "8단 버퍼"], "흩어짐 손해 거의 없음", IDX_L),
-                   ("더해진 연산 4", "변환 (NVFP4)", CVT, ["NVFP4 → FP8", "행렬곱은 FP8"],
+                   ("추가 연산 4", "변환 (NVFP4)", CVT, ["NVFP4 → FP8", "행렬곱은 FP8"],
                     ["변환 전담 warp 4개", "읽기와 겹침"], "같은 커널에서 숨김", IDX_L),
-                   ("주의할 점", "추측 토큰 (MTP)", MUTED, ["토큰마다 블록을", "따로 고름"],
+                   ("주의할 점", "추측 토큰 (MTP)", MUTED, ["토큰마다 블록을", "따로 선택함"],
                     ["토큰마다 따로 읽음", "겹친 블록도 다시"], "읽기가 늘어남", CMP_L)])
 
 
 def m04_copy():
     f = Fig("m04-copy", 1500, 300)
-    title(f, "고른 블록을 옮기는 방법 — 블록 1개가 연속 9 KiB라 TMA 명령 1번으로 옮김",
+    title(f, "선택한 블록의 적재 방식 — 블록 1개가 연속 9 KiB라 TMA 명령 1번으로 복사함",
           "MSA 저장소 nv_dev 브랜치 B200 sparse decode 커널 (KV NVFP4) · CTA 1개 · KV head 1개 · 블록 128토큰의 K 또는 V 타일 1개")
     y = 108
     card(f, 40, y, 1420, 160, HL, HL_E)
@@ -102,7 +102,7 @@ def m04_copy():
         f.text(x + 100, cy - 4, t1, 17 if text_w(t1, 17) < 190 else 15.5, "middle", 700)
         f.text(x + 100, cy + 22, t2, 13.5, "middle", color=MUTED)
     f.text(1370, cy - 2, "최대 72 KiB", 24, "middle", 700)
-    f.text(1370, cy + 26, "읽는 중으로 걸어 둠", 14, "middle", color=MUTED)
+    f.text(1370, cy + 26, "동시에 진행 중인 읽기", 14, "middle", color=MUTED)
     save(f)
 
 
@@ -111,15 +111,15 @@ def m05_time():
     c8 = ns(FLOP_T / B200["fp8"])
     c2 = ns(FLOP_T2 / B200["fp8"])
     rows = [("MSA (KV FP8)", f"토큰 1개 = {KV_TOK:,} B · q head 16개가 KV 1개를 같이 씀",
-             [(c8, CMP, "")], rd(KV_TOK), f"읽기 > 계산 ({rd(KV_TOK) / c8:.0f}배)", "HBM 읽기 속도가 곧 속도", "hl"),
-            ("MSA (KV NVFP4)", f"토큰 1개 = {FP4_TOK:.0f} B · 변환 시간은 빼고 셈",
+             [(c8, CMP, "")], rd(KV_TOK), f"읽기 > 계산 ({rd(KV_TOK) / c8:.0f}배)", "읽기 병목 · HBM 읽기 속도가 곧 속도", "hl"),
+            ("MSA (KV NVFP4)", f"토큰 1개 = {FP4_TOK:.0f} B · 변환 시간 제외",
              [(c8, CMP, "")], rd(FP4_TOK), f"읽기 > 계산 ({rd(FP4_TOK) / c8:.0f}배)", "읽는 양을 줄인 만큼 빨라짐", "solid"),
             ("MSA2 (KV FP8)", "토큰 1개 = 256 B · q head 128개가 KV 1개를 같이 씀",
-             [(c2, CMP, "")], rd(KV2_TOK), f"거의 같음 (읽기 {rd(KV2_TOK) / c2:.1f}배)", "계산 효율 80% 아래면 계산이 김", "solid")]
+             [(c2, CMP, "")], rd(KV2_TOK), f"균형 (읽기 {rd(KV2_TOK) / c2:.1f}배)", "계산 효율 80% 아래면 계산 병목", "solid")]
     time_rows("m05-hbm", "토큰 1개를 처리하는 시간 — 계산과 읽기 중 긴 쪽이 속도를 정함",
               "B200 · 요청 1개 · 쿼리 토큰 1개 · 계산: FP8 스펙 4,500 TFLOPS (실제는 더 김) · 읽기: HBM 스펙 8,000 GB/s · MSA는 KV head 4개 합계",
               rows, 0.15, (0, 0.05, 0.1, 0.15),
-              legend_items=[(CMP, "행렬곱 (FP8 스펙으로 셈)"), (MEM, "HBM 읽기")])
+              legend_items=[(CMP, "행렬곱 (FP8 스펙 기준)"), (MEM, "HBM 읽기")])
 
 
 def m06_offload():
@@ -149,7 +149,7 @@ def m06_offload():
     f.text(1086, 317, "적중 91.5%", 16, "end", 700, MEM)
     # 결과
     f.text(1160, 160, "층 · 요청이 캐시를 같이 씀", 15, weight=700)
-    f.lines(1160, 194, ["2층 앞 상태로 미리 골라", "필요 0.12 ~ 0.28 ms 전에", "KV가 도착함"], 14.5, gap=23, color=MUTED)
+    f.lines(1160, 194, ["2층 앞 상태로 미리 선택해", "필요 0.12 ~ 0.28 ms 전에", "KV가 도착함"], 14.5, gap=23, color=MUTED)
     f.text(1160, 292, "처리량 53.8K tok/s", 17, weight=700)
     f.text(1160, 318, "전부 HBM에 둘 때 38.8K", 14, color=MUTED)
     save(f)

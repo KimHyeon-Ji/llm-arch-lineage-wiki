@@ -13,22 +13,22 @@ from common import *  # noqa: F401,F403
 FLOP_E = 2 * 64 * (512 + 512)          # 엔트리 1개 · 요청 1개 = 131,072 FLOP (FlashMLA tests/lib.py의 식)
 R40, R41, R41F = 584, 528, 288         # V4.0 FP8 · V4.1 FP8 · V4.1 FP4 (바이트/엔트리)
 IDXB = 132                             # 색인 키 1줄 (FP8 128 + scale 4)
-K, W = 512, 128                        # 고르는 엔트리 · 최근 창
+K, W = 512, 128                        # 선택하는 엔트리 · 최근 창
 
 
 def c01_matrix():
     q = dict(q_dim="512", q_label="쿼리 q [64 × 512]", q_div=8, heads="64",
              out_label="출력 [64 × 512]", proj_label="출력 투영 → y [1 × 4,096]")
-    full = dict(q, name="Full MLA", sub="비교 기준 · 같은 차원 · 압축 · 고르기 없음", mode="dense",
+    full = dict(q, name="Full MLA", sub="비교 기준 · 같은 차원 · 압축 · 선택 없음", mode="dense",
                 kv=dict(label="KV cache [T × 512]", rows="T행", dim="512", div=8),
                 read_pill="연속 읽기 · T행 전부", cols_label="T열", kcol="T")
-    hca = dict(q, name="HCA", sub="128토큰 → 엔트리 1개로 압축해 저장 · 고르지 않음", mode="dense", narrow=True,
+    hca = dict(q, name="HCA", sub="128토큰 → 엔트리 1개로 압축해 저장 · 선택하지 않음", mode="dense", narrow=True,
                dense_note="Full은 T열", hl_kv=False,
                none_note=["② 색인 점수 · ③ top-k 없음", "압축 엔트리를 전부 읽음"],
                kv=dict(label="압축 KV [T/128 × 512]", rows="T/128행", dim="512", div=8),
                window="창 128행 (원본)", read_pill="연속 읽기 · T/128행 + 창 128행",
                cols_label="T/128 + 128열", kcol="T/128 + 128")
-    csa = dict(q, name="CSA", sub="4토큰 → 엔트리 1개로 압축해 저장 · 512개만 고름", mode="token", sel_rows=ESEL,
+    csa = dict(q, name="CSA", sub="4토큰 → 엔트리 1개로 압축해 저장 · 512개만 선택함", mode="token", sel_rows=ESEL,
                dense_note="Full은 T열",
                idx=dict(keys="색인 키", keys_shape="[T/4 × 128]", rows="T/4행", score="점수", score_shape="[T/4]",
                         topk="top-k 인덱스", topk_shape="[512]", read="연속 읽기 · T/4행"),
@@ -46,7 +46,7 @@ def c02_bytes():
     title(f, "스텝마다 읽는 캐시 양 — 같은 문맥의 Full MLA = 100%",
           "층 1개 · decode 1스텝 · 세 구조 모두 V4.0 FP8 형식(엔트리 584 B) · 색인 키 132 B · 요청 수가 달라도 비율은 같음")
     legend(f, 40, 127, [(MEM, "Full MLA · KV 전부 (연속)"), (IDX, "CSA · 색인 키 (연속)"),
-                        (CMP, "CSA · 고른 512행 + 창 (흩어 읽기)"), ("#7fb0ec", "HCA · 압축 엔트리 전부 + 창 (연속)")], 15, 34)
+                        (CMP, "CSA · 선택한 512행 + 창 (흩어 읽기)"), ("#7fb0ec", "HCA · 압축 엔트리 전부 + 창 (연속)")], 15, 34)
     PX0, PX1, Y100, Y0 = 100, 1460, 180, 500
     pp = (Y0 - Y100) / 100
     for g in (0, 50, 100):
@@ -65,7 +65,7 @@ def c02_bytes():
         f.rect(x2, Y0 - h1, bw, h1, IDX, rx=3)
         f.rect(x2, Y0 - h1 - h2, bw, h2, CMP, rx=3)
         f.text(x2 + bw / 2, Y0 - h1 - h2 - 28, f"{idx + sel:.1f}%", 17, "middle", 700)
-        f.text(x2 + bw / 2, Y0 - h1 - h2 - 10, f"고른 {sel:.1f}%" if sel >= .1 else f"고른 {sel:.2f}%", 12, "middle", 600, CMP)
+        f.text(x2 + bw / 2, Y0 - h1 - h2 - 10, f"선택한 {sel:.1f}%" if sel >= .1 else f"선택한 {sel:.2f}%", 12, "middle", 600, CMP)
         x3 = x2 + bw + 10
         h3 = max(hca * pp, 3)
         f.rect(x3, Y0 - h3, bw, h3, "#7fb0ec", rx=3)
@@ -77,24 +77,24 @@ def c02_bytes():
 
 
 def c03_verdicts():
-    verdict_cards("c03-added-ops", "Full MLA에 더해진 연산 — 숨겼는지",
+    verdict_cards("c03-added-ops", "Full MLA 대비 추가 연산 — 처리 방식",
                   "CSA 층 · decode 1스텝 · 기준: V4 공개 참조 코드 · FlashMLA SM100 커널 · SGLang 배포 설명",
-                  [("더해진 연산 1", "압축", CVT, ["토큰마다 투영 1번", "4토큰마다 가중합"],
+                  [("추가 연산 1", "압축", CVT, ["토큰마다 투영 1번", "4토큰마다 가중합"],
                     ["별도 커널 1개", "HBM 왕복 5 → 2번"], "별도 비용 · 작음", CVT_L),
-                   ("더해진 연산 2", "색인 점수", IDX, ["색인 키 T/4줄", "전부 읽음"],
+                   ("추가 연산 2", "색인 점수", IDX, ["색인 키 T/4줄", "전부 읽음"],
                     ["별도 커널", "문맥에 비례"], "숨기지 못함", CMP_L),
-                   ("더해진 연산 3", "top-k", IDX, ["점수 T/4개 중", "512개 고름"],
+                   ("추가 연산 3", "top-k", IDX, ["점수 T/4개 중", "512개 선택함"],
                     ["별도 커널", "작은 배치 약 15 µs"], "숨기지 못함", CMP_L),
-                   ("더해진 연산 4", "흩어 읽기 · 변환", CMP, ["고른 512행 모으기", "FP8 · FP4 → BF16"],
+                   ("추가 연산 4", "흩어 읽기 · 변환", CMP, ["선택한 512행 모으기", "FP8 · FP4 → BF16"],
                     ["읽기 · 변환 전담", "warp가 계산과 겹침"], "같은 커널에서 숨김", IDX_L),
-                   ("더해진 연산 5", "창 합치기", WIN, ["원본 128행도", "같이 softmax"],
+                   ("추가 연산 5", "창 합치기", WIN, ["원본 128행도", "같이 softmax"],
                     ["같은 커널의", "같은 반복문에서 읽음"], "같은 커널에서 숨김", IDX_L)])
 
 
 def c04_copy():
     f = Fig("c04-copy", 1500, 440)
-    title(f, "고른 엔트리를 옮기는 방법 — Hopper는 스레드, Blackwell은 복사 장치(TMA gather4)",
-          "블록 1개(엔트리 64행)를 HBM에서 shared memory로 옮길 때 · CTA 1개 기준 · 같은 저장소(FlashMLA)의 두 시기 커널")
+    title(f, "선택한 엔트리의 적재 방식 — Hopper는 스레드, Blackwell은 복사 장치(TMA gather4)",
+          "블록 1개(엔트리 64행)를 HBM에서 shared memory로 복사할 때 · CTA 1개 기준 · 같은 저장소(FlashMLA)의 두 시기 커널")
     rows = [("Hopper", "V4.0 · H800 등", False), ("Blackwell", "V4.1 · B200", True)]
     for r, (nm, sb, g4) in enumerate(rows):
         y = 108 + r * 160
@@ -132,17 +132,17 @@ def c04_copy():
 def c05_time():
     mma = FLOP_E / B200["bf16"]                      # BF16 행렬곱만 · B200 스펙
     act = FLOP_E / 1024e12                           # 공개 최대 1,024 TFLOPS
-    mix = (W * R41 + K * R41F) / (W + K)             # 창 FP8 + 고른 엔트리 FP4 = 평균 336 B
+    mix = (W * R41 + K * R41F) / (W + K)             # 창 FP8 + 선택한 엔트리 FP4 = 평균 336 B
     rd = lambda b: ns(b / B200["bw"])
-    rows = [("CSA (V4.1 실제 형식)", f"창 FP8 528 B + 고른 엔트리 FP4 288 B · 평균 {mix:.0f} B",
+    rows = [("CSA (V4.1 실제 형식)", f"창 FP8 528 B + 선택한 엔트리 FP4 288 B · 평균 {mix:.0f} B",
              [(ns(mma), CMP, "행렬곱"), (ns(act - mma), CVT, "변환 등")], rd(mix),
-             f"계산 > 읽기 ({act / (mix / B200['bw']):.1f}배)", "읽기가 3배 느려져도 속도 그대로", "hl"),
+             f"계산 > 읽기 ({act / (mix / B200['bw']):.1f}배)", "HBM 효율이 1/3로 떨어져도 속도 변화 없음", "hl"),
             ("(가정) 전부 FP8로 저장", "엔트리 528 B · 흩어 읽기",
              [(ns(mma), CMP, "행렬곱"), (ns(act - mma), CVT, "변환 등")], rd(R41),
-             f"계산 > 읽기 ({act / (R41 / B200['bw']):.1f}배)", "여유가 줄어듦", "solid"),
+             f"계산 > 읽기 ({act / (R41 / B200['bw']):.1f}배)", "계산 병목 유지 · 차이가 줄어듦", "solid"),
             ("(가정) 변환 없이 FP8로 곱함", "행렬곱 FP8 4,500 TFLOPS · 엔트리 528 B",
              [(ns(FLOP_E / B200["fp8"]), CMP, "")], rd(R41),
-             f"읽기 > 계산 ({R41 / B200['bw'] / (FLOP_E / B200['fp8']):.1f}배)", "흩어 읽기 효율이 곧 속도", "dash")]
+             f"읽기 > 계산 ({R41 / B200['bw'] / (FLOP_E / B200['fp8']):.1f}배)", "읽기 병목 → 흩어 읽기 효율이 곧 속도", "dash")]
     time_rows("c05-hbm", "엔트리 1개를 처리하는 시간 — 계산과 읽기 중 긴 쪽이 속도를 정함",
               "B200 · 요청 1개 · head 64개 · query 1개 · 계산: 공개 최대 1,024 TFLOPS (행렬곱만은 BF16 스펙 2,250) · 읽기: HBM 스펙 8,000 GB/s",
               rows, 0.15, (0, 0.05, 0.1, 0.15))

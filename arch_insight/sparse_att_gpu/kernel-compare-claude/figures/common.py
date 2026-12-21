@@ -138,8 +138,8 @@ def legend(f, x, y, items, size=15, gap=36):
 # ---------------------------------------------------------------- 행렬로 본 attention 연산 (종류마다)
 PHS = 556            # 패널 1개 높이
 BR = 4               # 블록 선택 그림에서 블록 1개 = 4칸
-BSEL = [1, 4]        # 블록 선택 그림에서 고른 블록 (24칸 = 블록 6개 · 4번째 블록 앞에 줄임표)
-ESEL = [2, 7, 13, 19]  # 엔트리 선택 그림에서 고른 행
+BSEL = [1, 4]        # 블록 선택 그림에서 선택한 블록 (24칸 = 블록 6개 · 4번째 블록 앞에 줄임표)
+ESEL = [2, 7, 13, 19]  # 엔트리 선택 그림에서 선택한 행
 
 
 def _block_keys(f, x, top, cols, color, sel=None, base=.8, low=.15):
@@ -164,11 +164,11 @@ def matrix_panel(f, py, c):
 
     c 키:
       name, q_dim, q_label, q_div, heads, out_label, proj_label
-      mode: "dense" | "token" | "block"           고르는 방식 (dense = 고르지 않음)
+      mode: "dense" | "token" | "block"           선택 방식 (dense = 선택하지 않음)
       idx: {keys, keys_shape, rows, score, topk, topk_shape, q_note}   (mode != dense)
       kv: {label, rows, dim, div, kv_split}       kv_split = (K 폭, V 폭) 글자 → GQA처럼 K · V가 따로일 때
       idx["tok_keys"]: block 모드에서 색인 키를 토큰 칸으로 그림 (점수만 블록마다)
-      sel_shape: [(글자, 색, 굵기)]               고른 KV 모양
+      sel_shape: [(글자, 색, 굵기)]               선택한 KV 모양
       read_pill, cols_label, kcol                 읽기 방식 · 점수 열 수
       window: 글자 또는 None                       최근 창 (원본 행을 항상 연속으로 읽음)
       none_note: dense 패널에서 ②·③ 자리에 쓸 글
@@ -284,7 +284,7 @@ def matrix_panel(f, py, c):
         grid(f, XKV, TT, NT, ncol, MEM, gap_r=GAPR, base=.85, div_c=div)
         sel_y = None
     if sparse:
-        tagc(f, XJ, sel_y + 22, 4, c.get("sel_name", "고른 KV"))
+        tagc(f, XJ, sel_y + 22, 4, c.get("sel_name", "선택한 KV"))
         rich(f, XJ, sel_y + 40, c["sel_shape"], 12.5, "middle")
         route(f, [(XJ, TM - 45 if mode == "block" else TM - 30), (XJ, yq + 13)], MEM, 2)
         arrow(f, 780 + ncol * CELL + 4, TM, XA - 13, TM, MEM, 2)
@@ -396,7 +396,7 @@ def time_rows(name, ttl, sub, rows, tmax, ticks, unit="ns", legend_items=None, h
     f = Fig(name, 1500, H)
     title(f, ttl, sub)
     legend(f, 40, 123, legend_items or [(CMP, "행렬곱"), (CVT, "변환 등 나머지 계산"), (MEM, "HBM 읽기"),
-                                        (WHITE, AXIS, "5 4", "여유 (HBM 쉬는 시간)")])
+                                        (WHITE, AXIS, "5 4", "HBM 미사용 시간")])
     TX0 = 440
     PX = 640 / tmax
     tx = lambda t: TX0 + t * PX
@@ -422,7 +422,7 @@ def time_rows(name, ttl, sub, rows, tmax, ticks, unit="ns", legend_items=None, h
         f.rect(tx(0), y + 66, max(rd_t * PX, 2), 30, MEM, rx=4)
         if rd_t < t0 * 0.93:
             f.rect(tx(rd_t) + 4, y + 66, (t0 - rd_t) * PX - 4, 30, WHITE, AXIS, 4, 1.3, "5 4")
-            lab = f"여유 — HBM이 {rd_t / t0 * 100:.0f}%만 일함"
+            lab = f"HBM 사용률 {rd_t / t0 * 100:.0f}%"
             if (t0 - rd_t) * PX > text_w(lab, 13) + 10:
                 f.text(tx((rd_t + t0) / 2), y + 86, lab, 13, "middle", 600, MUTED)
             if rd_t * PX > 70:
