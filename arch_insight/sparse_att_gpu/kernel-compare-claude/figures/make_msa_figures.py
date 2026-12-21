@@ -111,11 +111,11 @@ def m05_time():
     c8 = ns(FLOP_T / B200["fp8"])
     c2 = ns(FLOP_T2 / B200["fp8"])
     rows = [("MSA (KV FP8)", f"토큰 1개 = {KV_TOK:,} B · q head 16개가 KV 1개를 같이 씀",
-             [(c8, CMP, "")], rd(KV_TOK), f"읽기 > 계산 ({rd(KV_TOK) / c8:.0f}배)", "읽기 병목 · HBM 읽기 속도가 곧 속도", "hl"),
+             [(c8, CMP, "")], rd(KV_TOK), f"읽기 > 계산 ({rd(KV_TOK) / c8:.0f}배)", "memory-bound · HBM 효율이 곧 속도", "hl"),
             ("MSA (KV NVFP4)", f"토큰 1개 = {FP4_TOK:.0f} B · 변환 시간 제외",
              [(c8, CMP, "")], rd(FP4_TOK), f"읽기 > 계산 ({rd(FP4_TOK) / c8:.0f}배)", "읽는 양을 줄인 만큼 빨라짐", "solid"),
             ("MSA2 (KV FP8)", "토큰 1개 = 256 B · q head 128개가 KV 1개를 같이 씀",
-             [(c2, CMP, "")], rd(KV2_TOK), f"균형 (읽기 {rd(KV2_TOK) / c2:.1f}배)", "계산 효율 80% 아래면 계산 병목", "solid")]
+             [(c2, CMP, "")], rd(KV2_TOK), f"균형 (읽기 {rd(KV2_TOK) / c2:.1f}배)", "계산 효율 80% 아래면 compute-bound", "solid")]
     time_rows("m05-hbm", "토큰 1개를 처리하는 시간 — 계산과 읽기 중 긴 쪽이 속도를 정함",
               "B200 · 요청 1개 · 쿼리 토큰 1개 · 계산: FP8 스펙 4,500 TFLOPS (실제는 더 김) · 읽기: HBM 스펙 8,000 GB/s · MSA는 KV head 4개 합계",
               rows, 0.15, (0, 0.05, 0.1, 0.15),
@@ -155,7 +155,32 @@ def m06_offload():
     save(f)
 
 
-ALL = [m01_matrix, m02_bytes, m03_verdicts, m04_copy, m05_time, m06_offload]
+def msa_dense(t, b):
+    """GQA dense (같은 차원 · KV FP8): KV 전부를 연속으로 읽음 · memory-bound."""
+    return b * seq_us(t * KV_TOK)
+
+
+def msa_sparse(t, b):
+    att = b * seq_us(min(t, TOPK * BLK) * KV_TOK)     # 선택한 블록: 연속 16 KiB라 연속 읽기 효율로 봄
+    idx = b * seq_us(t * IDX_TOK)
+    tk = topk_rows_us(HKV * b, t / BLK, TOPK)        # KV head마다 따로 고름
+    return [(att, CMP), (idx, IDX), (tk, TOPK_COL)]
+
+
+def m07_latency():
+    ctxs = [8192, 32768, 131072, 1048576]
+
+    def foot(b):
+        be = breakeven(lambda t: msa_dense(t, b), lambda t: msa_sparse(t, b))
+        return f"손익 분기: 약 {be_lab(be)}토큰"
+
+    latency_fig("m07-latency", "GQA (dense) 대비 MSA 층 시간 — 약 2.5K부터 빠르고, 긴 문맥에서는 색인 키 읽기가 한계",
+                "B200 · decode 1스텝 · 층 1개 · 요청마다 쿼리 1개 · KV FP8 · 읽기 = HBM 스펙의 90% · top-k = B200 실측 직선 · 추정",
+                [(f"요청 {b}개", foot(b), (lambda b: lambda t: (msa_dense(t, b), [("", msa_sparse(t, b))]))(b))
+                 for b in (1, 64)], ctxs)
+
+
+ALL = [m01_matrix, m02_bytes, m03_verdicts, m04_copy, m05_time, m06_offload, m07_latency]
 
 if __name__ == "__main__":
     want = sys.argv[1:]

@@ -84,7 +84,7 @@ def c03_verdicts():
                    ("추가 연산 2", "색인 점수", IDX, ["색인 키 T/4줄", "전부 읽음"],
                     ["별도 커널", "문맥에 비례"], "숨기지 못함", CMP_L),
                    ("추가 연산 3", "top-k", IDX, ["점수 T/4개 중", "512개 선택함"],
-                    ["별도 커널", "작은 배치 약 15 µs"], "숨기지 못함", CMP_L),
+                    ["별도 커널", "14 µs + 후보 수 비례"], "숨기지 못함", CMP_L),
                    ("추가 연산 4", "흩어 읽기 · 변환", CMP, ["선택한 512행 모으기", "FP8 · FP4 → BF16"],
                     ["읽기 · 변환 전담", "warp가 계산과 겹침"], "같은 커널에서 숨김", IDX_L),
                    ("추가 연산 5", "창 합치기", WIN, ["원본 128행도", "같이 softmax"],
@@ -136,19 +136,54 @@ def c05_time():
     rd = lambda b: ns(b / B200["bw"])
     rows = [("CSA (V4.1 실제 형식)", f"창 FP8 528 B + 선택한 엔트리 FP4 288 B · 평균 {mix:.0f} B",
              [(ns(mma), CMP, "행렬곱"), (ns(act - mma), CVT, "변환 등")], rd(mix),
-             f"계산 > 읽기 ({act / (mix / B200['bw']):.1f}배)", "HBM 효율이 1/3로 떨어져도 속도 변화 없음", "hl"),
+             f"계산 > 읽기 ({act / (mix / B200['bw']):.1f}배)", "HBM 효율이 33% 아래로 떨어져야 memory-bound", "hl"),
             ("(가정) 전부 FP8로 저장", "엔트리 528 B · 흩어 읽기",
              [(ns(mma), CMP, "행렬곱"), (ns(act - mma), CVT, "변환 등")], rd(R41),
-             f"계산 > 읽기 ({act / (R41 / B200['bw']):.1f}배)", "계산 병목 유지 · 차이가 줄어듦", "solid"),
+             f"계산 > 읽기 ({act / (R41 / B200['bw']):.1f}배)", "compute-bound 유지 · 차이가 줄어듦", "solid"),
             ("(가정) 변환 없이 FP8로 곱함", "행렬곱 FP8 4,500 TFLOPS · 엔트리 528 B",
              [(ns(FLOP_E / B200["fp8"]), CMP, "")], rd(R41),
-             f"읽기 > 계산 ({R41 / B200['bw'] / (FLOP_E / B200['fp8']):.1f}배)", "읽기 병목 → 흩어 읽기 효율이 곧 속도", "dash")]
+             f"읽기 > 계산 ({R41 / B200['bw'] / (FLOP_E / B200['fp8']):.1f}배)", "memory-bound → 흩어 읽기 효율이 곧 속도", "dash")]
     time_rows("c05-hbm", "엔트리 1개를 처리하는 시간 — 계산과 읽기 중 긴 쪽이 속도를 정함",
               "B200 · 요청 1개 · head 64개 · query 1개 · 계산: 공개 최대 1,024 TFLOPS (행렬곱만은 BF16 스펙 2,250) · 읽기: HBM 스펙 8,000 GB/s",
               rows, 0.15, (0, 0.05, 0.1, 0.15))
 
 
-ALL = [c01_matrix, c02_bytes, c03_verdicts, c04_copy, c05_time]
+CE_US = FLOP_E / 1024e12 * 1e6            # 엔트리 1개 계산 (µs) · 공개 최대 1,024 TFLOPS · 읽기 528 B(0.073 ns)보다 김
+REUSE = 8 / 38                             # V4.1: 38층 중 8층만 새로 선택
+
+
+def csa_dense(t, b):
+    """Full MLA (같은 차원 가정): 토큰마다 엔트리 1개와 같은 계산 · compute-bound."""
+    return b * t * CE_US
+
+
+def csa_sparse(t, b, reuse=1.0):
+    att = b * (W + min(K, t // 4)) * CE_US
+    idx = seq_us(b * t / 4 * IDXB)               # 색인 점수: 색인 키 읽기가 행렬곱(후보당 16,384 FLOP · FP8)보다 김
+    tk = topk_rows_us(b, t / 4, K)
+    return [(att, CMP), (reuse * idx, IDX), (reuse * tk, TOPK_COL)]
+
+
+def c06_latency():
+    ctxs = [8192, 32768, 131072, 1048576]
+
+    def rows(b):
+        return lambda t: (csa_dense(t, b), [("새로 선택하는 층", csa_sparse(t, b)),
+                                             ("V4.1 층 평균", csa_sparse(t, b, REUSE))])
+
+    def foot(b):
+        be = breakeven(lambda t: csa_dense(t, b), lambda t: csa_sparse(t, b))
+        sel = ("모든 문맥에서 빠름" if be and be <= 1024 else
+               f"약 {be_lab(be)}부터 빠름" if be and be < 2 ** 20 else "1M까지 dense와 비슷하거나 느림")
+        return ("선택 층 · 층 평균 모두 모든 문맥에서 빠름" if sel == "모든 문맥에서 빠름"
+                else f"새로 선택하는 층: {sel} · 층 평균: 모든 문맥에서 빠름")
+
+    latency_fig("c06-latency", "Full MLA (dense) 대비 CSA 층 시간 — 요청이 많으면 모든 문맥에서 빠르고, 요청 1개는 재사용이 있어야 빠름",
+                "B200 · decode 1스텝 · 층 1개 · 요청마다 쿼리 1개 · 계산 1,024 TFLOPS (공개 최대) · top-k = B200 실측 직선 · 추정 · V4.1 층 평균 = 선택 단계 × 8/38",
+                [(f"요청 {b}개", foot(b), rows(b)) for b in (1, 64)], ctxs)
+
+
+ALL = [c01_matrix, c02_bytes, c03_verdicts, c04_copy, c05_time, c06_latency]
 
 if __name__ == "__main__":
     want = sys.argv[1:]

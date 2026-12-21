@@ -3,6 +3,7 @@
 양식은 ../../figures-claude/의 간결판 그림(make_read_brief_figures.py)과 같음 — 같은 도구를 불러 씀.
 그림은 이 폴더에 *.svg · *.png로 저장 (PNG는 headless Chrome 2배).
 """
+import math
 import os
 import subprocess
 import sys
@@ -438,4 +439,107 @@ def time_rows(name, ttl, sub, rows, tmax, ticks, unit="ns", legend_items=None, h
         f.line(tx(t), yb, tx(t), yb + 6, AXIS, 1.5)
         f.text(tx(t), yb + 26, f"{t:g} {unit}" if t else "0", 13.5, "middle", color=MUTED)
     f.line(tx(0), yb, tx(tmax), yb, AXIS, 1.5)
+    save(f)
+
+
+# ---------------------------------------------------------------- dense 대비 시간 추정 (c06 · m07 · q07)
+# B200 · decode 1스텝 · attention 층 1개 · 요청마다 쿼리 토큰 1개 · GPU 1장이 층 전체를 처리 (TP 없음).
+# 시간 = 커널마다 max(계산, 읽기)를 더함. 커널 실행 고정 시간 · 점수 배열 쓰기 · HBM 용량은 따지지 않음.
+EFF_SEQ = 0.90       # 연속 읽기 HBM 효율: H800 FlashMLA dense 커널 3,000 ÷ 3,350 GB/s를 B200에도 씀
+NSM = 148            # B200 SM 수 = 쿼리마다 CTA 1개인 top-k가 한 번에 처리하는 쿼리 수
+TOPK_COL = WIN       # top-k 막대 색
+
+
+def seq_us(b, eff=EFF_SEQ):
+    """b 바이트를 HBM 스펙 × eff로 읽는 시간 (µs)."""
+    return b / (B200["bw"] * eff) * 1e6
+
+
+def topk_us(n, k):
+    """쿼리 1개의 top-k (CTA 1개). GVR 논문 Table 6 (B200 · radix · 후보 8K ~ 128K)에 맞춘 직선
+    14.3 µs + 0.472 ns × n. 후보 8K 아래는 8K 실측(11.2 µs)에 비례해 줄임. 후보가 k개 이하면 고를 필요가 없음."""
+    if n <= k:
+        return 0.0
+    return min(14.3 + 0.472e-3 * n, 11.2 * n / 8192)
+
+
+def topk_rows_us(rows, n, k):
+    """top-k rows번 (쿼리 수 × KV head마다 따로 고르면 그 수). SM 수만큼 나란히 실행."""
+    return math.ceil(rows / NSM) * topk_us(n, k)
+
+
+def breakeven(dense, sparse, lo=256, hi=2 ** 21, step=128):
+    """sparse 합계가 dense보다 짧아지는 첫 문맥 (그 뒤로 hi까지 계속 짧음). 없으면 None."""
+    win = None
+    for t in range(lo, hi + 1, step):
+        if sum(v for v, _ in sparse(t)) < dense(t):
+            win = win or t
+        else:
+            win = None
+    return win
+
+
+def tok_lab(t):
+    return f"{t / 2 ** 20:g}M" if t >= 2 ** 20 else f"{round(t / 1024):,}K"
+
+
+def be_lab(t):
+    """손익 분기 글자: 10K 아래는 0.5K 단위, 그 위는 두 자리로 반올림 (197K → 200K)."""
+    k = t / 1024
+    if k < 10:
+        return f"{max(0.5, round(k * 2) / 2):g}K"
+    d = 10 ** (len(str(int(k))) - 2)
+    return f"{round(k / d) * d:,.0f}K"
+
+
+def us_lab(v):
+    return f"{v:,.0f} µs" if v >= 100 else (f"{v:.0f} µs" if v >= 10 else f"{v:.1f} µs")
+
+
+def latency_fig(name, ttl, sub, panels, ctxs, cap=250):
+    """dense 대비 sparse 시간 (dense = 100%). panels = [(제목, 바닥 글, rows)].
+    rows(t) = (dense µs, [(막대 이름 또는 "", [(µs, 색)])]) — 막대 이름이 있으면 문맥마다 막대 여러 개."""
+    n_bar = len(panels[0][2](ctxs[0])[1])
+    row_h = 70 if n_bar == 1 else 104
+    top = 214
+    H = top + len(ctxs) * row_h + 92
+    f = Fig(name, 1500, H)
+    title(f, ttl, sub)
+    legend(f, 40, 127, [(CMP, "attention (선택한 KV)"), (IDX, "색인 점수 (색인 키 전부 읽기)"), (TOPK_COL, "top-k")])
+    f.line(1080, 120, 1112, 120, INK, 1.6, "5 4")
+    f.text(1122, 127, "dense = 100%", 15)
+    PW, GAPX = 700, 20
+    for p, (ptitle, foot, rows) in enumerate(panels):
+        cx = 40 + p * (PW + GAPX)
+        card(f, cx, 150, PW, H - 170, BOX, BOX_E)
+        f.text(cx + 24, 188, ptitle, 19, weight=700)
+        LX = cx + (190 if n_bar > 1 else 130)
+        S = 120 / 100                                       # 100% = 120 px
+        f.line(LX + 100 * S, top - 6, LX + 100 * S, top + len(ctxs) * row_h - 8, INK, 1.4, "5 4")
+        for i, t in enumerate(ctxs):
+            dense, bars = rows(t)
+            y = top + i * row_h
+            f.text(cx + 24, y + 26, tok_lab(t), 17, weight=700)
+            f.text(cx + 24, y + 47, "dense " + us_lab(dense), 12.5, color=MUTED)
+            for j, (blab, segs) in enumerate(bars):
+                by = y + 6 + j * 40
+                if blab:
+                    f.text(LX - 10, by + 20, blab, 13, "end", 600, MUTED)
+                x = LX
+                tot = sum(v for v, _ in segs) / dense * 100
+                scale = min(1, cap / tot)
+                for v, col in segs:
+                    w = v / dense * 100 * S * scale
+                    if w <= 0:
+                        continue
+                    f.rect(x, by, max(w, 2), 28, col, rx=3)
+                    x += max(w, 2)
+                if tot > cap:
+                    f.text(x + 4, by + 21, "≫", 16, weight=700, color=MUTED)
+                    x += 18
+                lab = f"{tot:.0f}%" if tot >= 10 else f"{tot:.1f}%"
+                lab += f" · {dense / (sum(v for v, _ in segs)):.1f}배 빠름" if tot < 100 else " · dense가 빠름"
+                f.rect(x + 5, by + 2, text_w(lab, 15) + 10, 24, BOX, rx=4)
+                f.text(x + 10, by + 21, lab, 15, weight=700, color=INK if tot < 100 else CMP)
+        f.text(cx + 24, H - 44, foot, 15.5, weight=700)
     save(f)

@@ -49,7 +49,7 @@ def q02_bytes():
                "Qwen3.8 · 층 1개 · decode 1스텝 · 쿼리 토큰 1개 · KV BF16 (토큰마다 2,048 B) · 색인 키 BF16 (토큰마다 64 B) · 요청 수가 달라도 비율은 같음",
                [(MEM, "GQA · KV 전부 (연속)"), (IDX, "QSA · 색인 키 (연속)"), (CMP, "QSA · 선택한 2,051토큰 (흩어 읽기)")],
                ctxs, "GQA", segs, h=560,
-               note="SGLang 기본 경로는 선택한 KV를 한 번 더 복사해 읽음 (4.1)")
+               note="SGLang 기본 경로는 선택한 KV를 한 번 더 복사해 읽음")
 
 
 def q03_verdicts():
@@ -71,11 +71,11 @@ def q04_time():
     c = ns(FLOP_T / B200["bf16"])
     rd = lambda b: ns(b / B200["bw"])
     rows = [("QSA (KV BF16)", f"토큰 1개 = {KV_TOK:,} B · q head 12개가 KV 1개를 같이 씀",
-             [(c, CMP, "")], rd(KV_TOK), f"읽기 > 계산 ({rd(KV_TOK) / c:.0f}배)", "읽기 병목 · HBM 읽기 속도가 곧 속도", "hl"),
+             [(c, CMP, "")], rd(KV_TOK), f"읽기 > 계산 ({rd(KV_TOK) / c:.0f}배)", "memory-bound · HBM 효율이 곧 속도", "hl"),
             ("QSA (KV FP8)", "토큰 1개 = 1,024 B",
              [(c, CMP, "")], rd(1024), f"읽기 > 계산 ({rd(1024) / c:.0f}배)", "읽는 양이 절반 → 빨라짐", "solid"),
             ("QSA (KV FP4)", "토큰 1개 = 576 B (값 + 16개마다 scale) · Blackwell 기본",
-             [(c, CMP, "")], rd(576), f"읽기 > 계산 ({rd(576) / c:.0f}배)", "FP4에서도 읽기 병목", "solid")]
+             [(c, CMP, "")], rd(576), f"읽기 > 계산 ({rd(576) / c:.0f}배)", "FP4에서도 memory-bound", "solid")]
     time_rows("q04-hbm", "토큰 1개를 처리하는 시간 — 계산과 읽기 중 긴 쪽이 속도를 정함",
               "B200 · 요청 1개 · 쿼리 토큰 1개 · KV head 2개 합계 · 계산: BF16 스펙 2,250 TFLOPS (실제는 더 김) · 읽기: HBM 스펙 8,000 GB/s",
               rows, 0.3, (0, 0.1, 0.2, 0.3),
@@ -111,7 +111,35 @@ def q06_concurrency():
           legend_items=[(MEM, "연속 읽기 (비교)"), (CVT, "흩어 읽기"), (GRAY_M, "흩어 읽기 · 동시 읽기 요청량이 적음")])
 
 
-ALL = [q01_matrix, q02_bytes, q03_verdicts, q04_time, q05_copy, q06_concurrency]
+EFF_Q = {1: 0.03, 64: 0.53}               # 쿼리 수별 흩어 읽기 HBM 효율 (MI355X 쿼리 1개 · B200 쿼리 64개 공개 실측)
+
+
+def qsa_dense(t, b):
+    """GQA dense (같은 차원 · KV BF16): KV 전부를 연속으로 읽음 · memory-bound."""
+    return b * seq_us(t * KV_TOK)
+
+
+def qsa_sparse(t, b, copy=1.0):
+    att = copy * b * seq_us(SEL * KV_TOK, EFF_Q[b])  # 직접 읽기 · copy = 기본 경로(복사)일 때 배수
+    idx = b * seq_us(t * IDX_TOK)
+    tk = topk_rows_us(b, t / 4, 512)
+    return [(att, CMP), (idx, IDX), (tk, TOPK_COL)]
+
+
+def q07_latency():
+    ctxs = [8192, 32768, 131072, 1048576]
+
+    def foot(b):
+        be = breakeven(lambda t: qsa_dense(t, b), lambda t: qsa_sparse(t, b))
+        return f"손익 분기: 약 {be_lab(be)}토큰 (선택한 KV를 읽는 HBM 효율 {EFF_Q[b] * 100:.0f}%)"
+
+    latency_fig("q07-latency", "GQA (dense) 대비 QSA 층 시간 — 요청 64개는 약 3.5K부터, 요청 1개는 약 200K부터 빠름",
+                "B200 · decode 1스텝 · 층 1개 · 요청마다 쿼리 1개 · KV BF16 · 직접 읽기 · 선택한 KV 효율 = 쿼리 수별 실측 · top-k = B200 실측 직선 · 추정",
+                [(f"요청 {b}개", foot(b), (lambda b: lambda t: (qsa_dense(t, b), [("", qsa_sparse(t, b))]))(b))
+                 for b in (1, 64)], ctxs)
+
+
+ALL = [q01_matrix, q02_bytes, q03_verdicts, q04_time, q05_copy, q06_concurrency, q07_latency]
 
 if __name__ == "__main__":
     want = sys.argv[1:]
