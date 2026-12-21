@@ -32,7 +32,7 @@ def k01_pipeline():
             px = boxes[k - 1][0] + boxes[k - 1][1]
             arrow(f, px + 6, y + h / 2, x - 6, y + h / 2, INK, 2)
     notes = [(140, ["연속 읽기", "N에 비례"]),
-             (415, ["decode: 읽기 병목", "prefill: 계산 병목"]),
+             (415, ["decode: memory-bound", "prefill: compute-bound"]),
              (690, ["커널을 합치면", "HBM에 쓰지 않음"]),
              (965, ["배열을 약 6번 훑음", "HBM 대역폭의 약 8%만 씀"]),
              (1210, ["k = 16 ~ 2,048", ""])]
