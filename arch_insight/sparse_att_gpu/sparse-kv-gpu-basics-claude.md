@@ -336,6 +336,8 @@
 
 ### 5.6 HBM 대역폭은 실제로 얼마나 쓸까 — 공개 측정값
 
+<sub>※ 이 절을 기본 개념부터 다시 풀어 쓴 문서: [sparse-kv-hbm-bandwidth-basics-claude.md](sparse-kv-hbm-bandwidth-basics-claude.md). 거기서는 커널이 실제로 쓰는 양(약 29%)과 HBM이 낼 수 있는 양(80%대 추정)을 나눠서 봄. 이 절의 문턱 약 70%는 계산이 이론 최대 속도로 돌 때 필요한 양임.</sub>
+
 ![흩어 읽을 때 HBM 대역폭을 얼마나 쓰나 — 공개 측정값](figures-claude/b14-hbm-bandwidth.png)
 
 - **직접 잰 값은 없음:** FlashMLA sparse 커널이 HBM 대역폭의 몇 %를 쓰는지 잰 공개 자료는 찾지 못함. 대신 비슷한 읽기를 잰 자료로 범위를 좁힘.

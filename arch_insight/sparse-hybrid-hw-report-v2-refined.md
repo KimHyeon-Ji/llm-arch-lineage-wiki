@@ -2,7 +2,7 @@
 
 KV cache 부담 변화에 따른 HW 요구와 대응 방향 · 2026.11 · 불릿 정리본
 
-<sub>기반: [v2 보고서](sparse-hybrid-hw-report-v2-claude.md). 근거: [구조 분석](deck-draft-claude.md) · [HW 대응 아이디어](hw-arch-ideas-claude.md) · [HiSparse 상세](paper-hisparse-claude.md). 구성과 그림은 v2를 유지했다. 수치와 연구 현황은 원본의 계산·조사 기준을 따른다. 기본 비교 조건은 128K · 요청 1개 · 디코드 1스텝이다.</sub>
+<sub>기반: [v2 보고서](references/sparse-hybrid-hw-report-v2-claude.md). 근거: [구조 분석](references/deck-draft-claude.md) · [HW 대응 아이디어](references/hw-arch-ideas-claude.md) · [HiSparse 상세](references/paper-hisparse-claude.md). 구성과 그림은 v2를 유지했다. 수치와 연구 현황은 원본의 계산·조사 기준을 따른다. 기본 비교 조건은 128K · 요청 1개 · 디코드 1스텝이다.</sub>
 
 ---
 
@@ -228,7 +228,7 @@ KV cache 부담 변화에 따른 HW 요구와 대응 방향 · 2026.11 · 불릿
 - **전송 지연:** 인용 구성의 전송 1회는 PCIe 112 µs · NVLink-C2C 29 µs.
 - **외부 용량:** 외부 메모리도 충분히 커야 동시 요청 수를 늘릴 수 있음.
 
-<sub>※ 출처: HiSparse(arXiv 2608.07009) §3 ~ §5, ECHO(OSDI 2026) abstract, ESS(arXiv 2512.10576), SAC(arXiv 2606.19746). 색인 키 비중은 GLM-5.1 78층의 요청당 HBM 분해 계산값([HiSparse 정리](paper-hisparse-claude.md) 4.1)이다. host CPU가 attention 일부를 계산하는 변형으로 Fluxion·HGCA가 있다.</sub>
+<sub>※ 출처: HiSparse(arXiv 2608.07009) §3 ~ §5, ECHO(OSDI 2026) abstract, ESS(arXiv 2512.10576), SAC(arXiv 2606.19746). 색인 키 비중은 GLM-5.1 78층의 요청당 HBM 분해 계산값([HiSparse 정리](references/paper-hisparse-claude.md) 4.1)이다. host CPU가 attention 일부를 계산하는 변형으로 Fluxion·HGCA가 있다.</sub>
 
 ---
 
@@ -464,7 +464,7 @@ KV cache 부담 변화에 따른 HW 요구와 대응 방향 · 2026.11 · 불릿
 
 | 분야 | 링크 |
 |---|---|
-| 구조 분석 | [덱 원고](deck-draft-claude.md) · [메모리 보고서](../reports/llm-memory-requirements.md) |
+| 구조 분석 | [덱 원고](references/deck-draft-claude.md) · [메모리 보고서](../reports/llm-memory-requirements.md) |
 | 계층형 KV | [HiSparse](https://arxiv.org/abs/2608.07009) · [SGLang HiSparse 블로그](https://www.lmsys.org/blog/2026-04-10-sglang-hisparse/) · [ECHO (OSDI 2026)](https://www.usenix.org/conference/osdi26/presentation/liu-guangda) · [ESS](https://arxiv.org/abs/2512.10576) · [SAC](https://arxiv.org/abs/2606.19746) · [Fluxion](https://arxiv.org/abs/2605.07719) · [HGCA](https://arxiv.org/abs/2507.03153) |
 | 메모리 근처 | [NELSSA](https://arxiv.org/abs/2607.26633) · [LongSight (MICRO 2025)](https://dl.acm.org/doi/10.1145/3725843.3756062) · [PAM](https://arxiv.org/abs/2602.11521) · [AMMA](https://arxiv.org/abs/2604.26103) |
 | Hybrid · 이종 | [Pimba](https://arxiv.org/abs/2507.10178) · [HLX (MICRO 2025)](https://dl.acm.org/doi/10.1145/3725843.3756115) · [NOVA](https://arxiv.org/abs/2608.22613) · [DUET](https://arxiv.org/abs/2603.15530) |

@@ -39,17 +39,18 @@ vLLM은 KV를 page 단위로 저장한다. page 하나에 토큰 16~64개의 KV�
 | Linear (GDN · KDA 갱신 커널) | head마다 State를 읽고 같은 자리에 다시 씀 | head별 State (수십 KB) | sequential |
 
 - **Full:** page 사이는 건너뛰지만 page가 커서 손해가 거의 없다 → `read_efficiency` ≈ 1.
-- **Token-level sparse:** page 전체가 아니라 고른 행만 읽는다. 행이 GPU 최소 읽기 단위(32 B)보다 훨씬 커서 버리는 바이트는 적지만, 작은 덩어리를 여기저기서 읽어 DRAM 행을 자주 새로 열기 때문에 효율이 떨어진다 → 4.1.
+- **Token-level sparse:** page 전체가 아니라 고른 행만 읽는다. 행이 GPU 최소 읽기 단위(32 B)보다 훨씬 커서 버리는 바이트는 적지만, 작은 덩어리를 여기저기서 읽어 DRAM 행을 자주 새로 열기 때문에 효율이 떨어진다 → 4장.
 
-## 4. Sparse에서 더 볼 점
-
-### 4.1 흩어진 KV 읽기 — `read_efficiency`
+## 4. Sparse — 흩어진 KV 읽기 (`read_efficiency`)
 
 - 선택한 KV 주소가 흩어져 있으면 연속 읽기보다 대역폭을 덜 쓴다. 이를 효율 하나로 근사한다 (1.0 = 기준, 0.5 = 절반). 쓰기에는 적용하지 않는다.
-- 효율은 한 번에 이어 읽는 크기(3장 표)가 정한다. 토큰 하나씩 흩어지면 낮고, 여러 토큰이 이어져 있으면 1에 가깝다. 값은 실측(선택 읽기 대역폭 ÷ 연속 읽기 대역폭)으로 정한다.
+- 효율은 한 번에 이어 읽는 크기(3장 표)가 정한다. 값은 실측(선택 읽기 대역폭 ÷ 연속 읽기 대역폭)으로 정한다.
+- **Token-level vs Block-level:** 읽는 토큰 수는 알고리즘이 정하고, 효율 계수만 블록 크기별로 정의한다. Token-level은 블록 크기 1이라 낮고, 블록이 클수록 1에 가깝다.
 - 반영하는 방법은 대역폭을 낮추거나 바이트를 늘리는 두 가지이고, 계산되는 latency는 같다.
 
 ```python
+read_efficiency = efficiency_by_block_size[block_size]   # 블록 크기별 실측값, Token-level은 1
+
 # 방법 1: 대역폭을 낮춤 — 흩어진 읽기에만 유효 대역폭 적용
 memory_time = read_bytes / (bandwidth * read_efficiency) + write_bytes / bandwidth
 
@@ -65,40 +66,6 @@ memory_time = Bytes / bandwidth
 | 실제 동작에 가까운 손해 | 덩어리마다 붙는 준비 시간 (DRAM 행 열기 · 요청 처리) | 안 쓰는 바이트까지 같이 가져옴 (최소 읽기 단위) |
 
 - 한 op 안에 이어 읽는 데이터와 흩어 읽는 데이터가 섞이면 `read_bytes`를 둘로 나눠 흩어진 쪽에만 효율을 적용한다.
-
-### 4.2 Token-level vs Block-level
-
-- **세 가지 단위를 구분한다.** 여기서 token · block은 알고리즘이 고르는 단위다. KV를 저장하는 단위(page)와 메모리가 읽는 최소 단위는 따로 있다.
-- **Token-level도 page 전체를 읽지는 않는다.** GPU HBM에서는 고른 행만 읽고, 행 끝을 최소 읽기 단위에 맞추느라 버리는 몫은 작다. 다만 KV를 page 단위로 옮기는 곳(host · SSD로 내린 KV)에서는 토큰 1개를 위해 page 전체를 가져와 대부분 버린다.
-- **모델링:** 블록 크기 하나로 읽는 토큰 수와 `read_efficiency`를 같이 바꾼다. Token-level은 블록 크기가 1인 경우다.
-
-| 단위 | 누가 정하나 | 예 | 입력값에서 |
-|---|---|---|---|
-| 고르는 단위 (token · block) | sparse 알고리즘 | DSA 토큰 1개 · NSA 블록 64토큰 | `read_tokens` |
-| 저장 단위 (page) | serving 엔진 | vLLM page 16~64토큰 | page 안은 연속 → 블록이 page와 맞으면 효율이 오름 |
-| 최소 읽기 단위 | 메모리 HW | GPU 32 B · SSD 4 KB | `read_efficiency` (행 끝 자투리) |
-
-```python
-# Token-level — 필요한 토큰만 읽지만 흩어짐
-read_tokens     = selected_tokens
-read_efficiency = token_efficiency
-
-# Block-level — 고른 블록 전체를 읽지만 블록 안은 이어짐
-read_tokens     = selected_blocks * block_size
-read_efficiency = block_efficiency            # block_size가 클수록 1에 가까움
-
-# 공통 — latency는 4.1의 두 방법 중 하나로 계산
-read_bytes = read_tokens * kv_bytes_per_token
-FLOPs      = read_tokens * attn_flops_per_token
-```
-
-| 바꿔 볼 값 | 예시 | 바뀌는 것 |
-|---|---|---|
-| `block_size` | 1 (= Token-level) · 4 · 64 | 클수록 효율은 오르지만, 필요 없는 토큰도 늘어남 |
-| `selected_blocks` | 고정 개수 · 문맥 길이에 비례 | `read_bytes` · `FLOPs` |
-| `block_efficiency` | 블록 크기별 실측값 | 읽기 시간 |
-
-- **예:** 필요한 16개가 블록 4개(8개씩)에 흩어지면 32개를 읽으므로, 효율이 토큰 방식의 2배를 넘어야 이득이다.
 
 ## 5. Linear Attention — KV Cache 대신 State
 
