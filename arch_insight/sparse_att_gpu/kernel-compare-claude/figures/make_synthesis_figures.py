@@ -5,6 +5,7 @@
 수치는 종류별 그림과 같음: DSA (H800 · 410 TFLOPS · 656 B), CSA (B200 · 1,024 TFLOPS · 평균 336 B),
 MSA2 (B200 FP8 스펙 · 256 B), MSA (B200 FP8 스펙 · 1,024 B), QSA (B200 BF16 스펙 · 2,048 B).
 흩어 읽기 요인: MI355X aiter PR #6670 (1행 0.22 → 128행 6.27 TB/s), SGLang PR #51976 (B200 262 → 91 µs).
+공개 실측 (z04): Walker 2024 (A100 무작위 읽기) · Jain 외 2024 (embedding 조회) · Levy 2026 (H200 DSA 단순 구현) · FlashMLA dense 문서 (H800 3,000 GB/s).
 """
 import sys
 
@@ -117,7 +118,56 @@ def z03_factors():
           rows, 30, (0, 5, 10, 15, 20, 25, 30), lambda t: f"{t}배", lab_w=600, h_row=66)
 
 
-ALL = [z01_shapes, z02_balance, z03_factors]
+def z04_measured():
+    """흩어 읽을 때의 HBM 효율 — 공개 실측 (막대 = 그 GPU의 HBM 스펙 대비 %)."""
+    groups = [
+        ("연속 읽기 (비교 기준)", [
+            ("dense 커널의 KV 읽기", "H800 · FlashMLA dense · 개발사 공개 수치 3,000 GB/s", 90, "90%", MEM)]),
+        ("무작위 위치 읽기 실험 — GPU 전체가 요청을 가득 겹쳐 냄", [
+            ("한 곳에서 512 B씩", "A100 · 읽는 범위 64 GB 이하 (Walker 2024)", 84, "84%", CVT),
+            ("한 곳에서 256 B씩", "A100 · 같은 조건", 74, "74%", CVT),
+            ("한 곳에서 128 B씩", "A100 · 같은 조건 · 그림에서 읽은 값", 65, "65%", CVT)]),
+        ("sparse attention 커널 — QSA가 고른 KV 읽기 (덩어리 = 토큰 1개의 K 또는 V)", [
+            ("쿼리 행 128개 · BF16 512 B", "MI355X · 토큰마다 무작위 위치 · 6.27 TB/s (AMD 커널 PR)", 6.27 / 8 * 100, "78%", CVT),
+            ("쿼리 행 256개 · BF16 512 B", "B200 · 층 1개 · 문맥 32K · 제자리 읽기 커널 · 5.9 TB/s (SGLang PR, 환산)", 74, "74%", CVT),
+            ("쿼리 행 64개 · BF16 512 B", "B200 · 같은 커널 · 4.2 TB/s (환산)", 53, "53%", CVT),
+            ("쿼리 행 128개 · FP8 256 B", "MI355X · 읽는 양은 절반인데 시간은 20%만 줄어듦 · 원인 미확인", 3.95 / 8 * 100, "49%", CVT),
+            ("쿼리 행 1개 · BF16 512 B", "MI355X · 토큰마다 무작위 위치 · 걸어 둔 요청이 적음 · 0.22 TB/s", 0.22 / 8 * 100, "3%", GRAY_M)]),
+        ("낮게 나온 다른 값 — 원인이 밝혀진 경우", [
+            ("embedding 조회 · PyTorch 기본", "A100 · 512 B 행 · SM에 warp 24개뿐 → 고치면 35% (Jain 외 2024)", 16.5, "16.5%", GRAY_M),
+            ("한 곳에서 128 B씩 · 범위 78 GB", "A100 · TLB가 덮는 범위(64 GB)를 넘음 (Walker 2024)", 11, "11%", GRAY_M),
+            ("DSA 단순 구현", "H200 · gather()로 복사한 뒤 attention · 같은 구현의 dense도 36% (Levy 2026)", 7.3, "7.3%", GRAY_M)]),
+    ]
+    HG, HR = 46, 60
+    top = 150
+    H = top + sum(HG + len(r) * HR for _, r in groups) + 96
+    f = Fig("z04-hbm-measured", 1500, H)
+    title(f, "흩어 읽을 때의 HBM 효율 — 공개 실측",
+          "막대 = 그 GPU의 HBM 스펙 대비 실제 읽기 속도 (GPU가 서로 달라 비율로 비교) · 줄마다 GPU · 조건 · 출처를 적음")
+    legend(f, 40, 125, [(MEM, "연속 읽기"), (CVT, "흩어 읽기"), (GRAY_M, "흩어 읽기 · 원인이 밝혀진 낮은 값")])
+    X0, X1 = 700, 1340
+    px = (X1 - X0) / 100
+    y = top
+    bot = H - 96
+    for t in (0, 25, 50, 75, 100):
+        f.line(X0 + t * px, top, X0 + t * px, bot, GRID, 1.2)
+        f.text(X0 + t * px, bot + 24, f"{t}%", 13.5, "middle", color=MUTED)
+    for g, rows in groups:
+        f.text(40, y + 30, g, 17, weight=700)
+        y += HG
+        for nm, sb, v, end, col in rows:
+            f.text(64, y + 24, nm, 16, weight=700)
+            f.text(64, y + 45, sb, 13, color=MUTED)
+            f.rect(X0, y + 14, max(v * px, 2), HR - 28, col, rx=4)
+            f.text(X0 + max(v * px, 2) + 10, y + HR / 2 + 5, end, 15, weight=700)
+            y += HR
+    f.line(X0, top, X0, bot, AXIS, 1.5)
+    f.text(40, bot + 60, "※ 그림에서 읽은 값 = 논문이 그래프로만 준 값을 눈금으로 읽은 것 (약 ±5%) · B200 값 = 커널 시간과 읽은 바이트로 환산한 값",
+           13, color=MUTED)
+    save(f)
+
+
+ALL = [z01_shapes, z02_balance, z03_factors, z04_measured]
 
 if __name__ == "__main__":
     want = sys.argv[1:]
