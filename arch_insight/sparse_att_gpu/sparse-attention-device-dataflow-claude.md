@@ -6,7 +6,7 @@
 |---|
 | **해야 하는 일은 디바이스와 관계없이 같음.** ② · ⑤ 행렬곱은 어디서나 비슷하고, 차이는 ③ top-k · ④ 모아 오기 · 저장 용량에서 남 |
 | **가장 큰 차이는 ④에서 주소를 만들고 복사 명령을 내는 곳임.** GPU는 SM 여러 곳이 나눠 내고, 명령 1개로 4행을 모으고, 32 B 단위로 읽고, ⑤ 계산과 겹쳐서 손해가 거의 없음. TPU · Ascend · Trainium은 코어마다 1곳이 행마다 명령을 차례로 내서, 명령 시간이 데이터 이동보다 길어짐 |
-| **③ top-k는 고르는 방법에 따라 시간이 크게 다름.** GPU는 개수 세기, TPU · Ascend는 정렬, Trainium은 전용 명령을 씀 |
+| **③ top-k는 고르는 방법과 맡는 유닛에 따라 시간이 크게 다름.** GPU는 스레드 512개가 점수를 나눠 세서 약 76 µs가 걸림. TPU와 Ascend는 정렬을 쓰고, Trainium은 ④와 같이 쓰는 GpSimd에서 전용 명령을 돌림 |
 | **sparse여도 저장량은 그대로임.** 메모리가 작은 Groq LPU는 용량이, KV를 HBM 밖에 두면 전송이 먼저 병목이 됨 |
 
 **읽는 순서:** 1 해야 하는 일 → 2 디바이스 6가지 → 3 ③ top-k → 4 ④ 모아 오기 → 5 ⑤ attention → 6 저장 → 7 정리 → 8 시뮬레이터 입력값 · 3 ~ 5장은 모두 "공통 흐름 · 손해 요소 → 요소별 디바이스 비교" 순서임
@@ -75,75 +75,70 @@
 
 ---
 
-## 3. ③ top-k — 고르는 방법에 따라 시간이 크게 다름
+## 3. ③ top-k — 고르는 방법과 맡는 유닛에 따라 시간이 크게 다름
 
 ### 3.1 공통 흐름과 손해가 생기는 곳
 
 ![③ top-k — 공통 흐름과 손해가 생기는 곳](figures-claude/x08-topk-flow.png)
 
-- **흐름:** 점수 0.5 MB를 읽어 큰 2,048개를 고르고, 위치 8 KB를 씀. ④는 이 위치가 나와야 시작함
-- **비교 · 세기라서 행렬 유닛을 못 씀:** 벡터 · 스칼라 유닛이 함. 점수 전체를 봐야 해서 쿼리 1개를 코어 1개가 맡는 경우가 많음
+- 점수 0.5 MB를 읽어서 큰 2,048개를 고르고, 고른 위치 8 KB를 씀
+- ④는 이 위치가 나와야 시작함. 그래서 top-k에 걸린 시간은 전체 시간에 그대로 더해짐
+- 비교하고 세는 일이라 행렬 유닛은 못 쓰고, 벡터 유닛과 스칼라 유닛이 맡음
 
 | 요소 | 손해가 적은 경우 | 손해가 큰 경우 |
 |---|---|---|
-| A 맡는 유닛 | 넓은 벡터 유닛이 점수 여러 개를 동시에 처리함 | 범용 코어가 맡음 · ④와 같은 코어를 나눠 씀 |
-| B 고르는 방법 | 세기: 점수마다 +1만 하고, 몇 번만 훑음 | 정렬: 비교가 많고, 후보가 늘면 일이 더 빨리 늘어남 |
-| C 나눠 맡기 | 요청이 많아서 코어마다 쿼리를 맡음 | 요청이 적으면 코어 1개만 일함 |
-| D 기다림 | 후보가 적어 금방 끝남 | top-k가 길면 그만큼 ④ · ⑤가 늦게 시작함 |
+| A 고르는 방법 | 세기나 전용 명령을 씀. 일이 후보 수에 비례함 | 정렬을 씀. 후보가 늘수록 비교가 훨씬 빨리 늘어남 |
+| B 맡는 유닛 | 넓은 유닛이 top-k만 맡음 | 점수가 메모리를 한 번 더 거치거나, ④와 같은 유닛을 나눠 씀 |
+| C 한 번에 다루는 후보 수 | 후보 131,072개를 한 번에 다룸 | 한도가 작아서 나눠 고른 뒤 한 번 더 고름 |
 
-### 3.2 B 고르는 방법별 비교 — 세기 · 정렬 · 전용 명령
+### 3.2 A. 정렬은 후보가 늘수록 일이 빨리 늘어남
 
-#### 세기 (GPU B200) — SM 1개가 칸별 개수를 세고, 경계 칸만 다시 셈
+![③ A 고르는 방법](figures-claude/x24-topk-a.png)
 
-**예시 — 점수 16개에서 큰 4개 고르기**
+- GPU는 점수를 앞자리 기준으로 칸에 나눠 개수를 셈. 큰 칸부터 개수를 더해 2,048개에 닿는 칸(경계 칸)을 찾고, 그 칸만 다음 자리로 다시 셈. 많아야 4번 훑으면 끝남
+- TPU와 Ascend는 점수를 둘씩 비교해 줄 세운 뒤, 앞에서 2,048개를 가져감. TPU v5e에서 상위 2%를 이렇게 고르면 점수 계산(행렬곱)보다 27배 오래 걸림
+- Trainium2는 top-k 전용 명령을 씀. 점수 1개에 4 cycle씩 걸려서, 일이 후보 수에 비례함
+- Groq LPU는 공개 자료에 정렬 명령이 없음. 다른 명령을 엮어서 골라야 함 (추정)
+
+<details>
+<summary>세기 예시 — 점수 16개에서 큰 4개 고르기</summary>
 
 ![③ top-k 세기 예시](figures-claude/t06b-topk-example.png)
 
-- **세기:** 점수마다 앞자리 칸의 개수에 1을 더함. 1번 훑으면 칸마다 개수가 나옴
-- **경계 칸 찾기:** 큰 칸부터 개수를 더해 4개에 닿는 칸(7xx)을 찾음. 그보다 큰 칸은 확정하고, 작은 칸은 버림
-- **경계 칸만 다음 자리로 다시 셈:** 남은 2개를 채우면 끝남. GPU는 칸 2,048개(2진수 11자리)로 같은 일을 함
+- 점수마다 앞자리 칸의 개수에 1을 더함. 1번 훑으면 칸마다 개수가 나옴
+- 큰 칸부터 개수를 더해서 4개에 닿는 칸(7xx)을 찾음. 그보다 큰 칸은 고르고, 작은 칸은 버림
+- 경계 칸만 다음 자리로 다시 세서 남은 2개를 채움. GPU는 칸 2,048개(2진수 11자리)로 같은 일을 함
 
-![GPU B200 — ③ top-k](figures-claude/x10-topk-gpu.png)
+</details>
 
-- **쿼리 1개 = SM 1개:** 스레드 512개가 점수를 256개씩 나눠 세고, 칸 개수는 SM 버퍼에 둠. 최대 4번 반복함
-- **시간:** 쿼리마다 약 14 µs + 0.47 ns × 후보 수 → 128K면 약 76 µs로, 색인 키 읽기(약 2.5 µs)의 30배임. 읽기 속도는 약 8%만 써서, 반복 횟수와 기다림이 시간을 정함
-- **쿼리가 SM 수보다 적으면 쿼리가 늘어도 시간이 거의 같음:** 쿼리마다 다른 SM이 동시에 돎
+### 3.3 B. 넓은 유닛이 top-k만 맡으면 빨리 끝남
 
-#### 정렬 (TPU) — 정확한 top-k는 느려서, 실제 구현은 페이지 단위로 고름
+![③ B 맡는 유닛](figures-claude/x25-topk-b.png)
 
-![TPU — ③ top-k](figures-claude/x11-topk-tpu.png)
+- GPU는 SM 1개 안의 스레드 512개가 점수를 256개씩 나눠 셈. 쿼리 1개에 약 76 µs가 걸리고, 이는 색인 키를 읽는 시간(약 2.5 µs)의 30배임. 메모리 읽기 속도는 8% 정도만 쓰고, 반복 횟수와 스레드끼리 기다리는 시간이 전체 시간을 정함
+- TPU는 TensorCore의 벡터 유닛이 정렬함. 정렬 전용 유닛(SparseCore)도 있지만, DSA 공개 구현은 이 유닛을 쓰지 않음
+- Ascend는 ②와 ③을 한 커널에서 함. 행렬 코어가 만든 head별 점수를 메모리에 썼다가, 벡터 코어가 다시 읽어서 합치고 정렬함
+- Trainium2는 GpSimd(코어 8개, 1.2 GHz)가 top-k 명령을 돌림. ④의 흩어 읽기 명령도 GpSimd가 만들기 때문에, 한쪽이 길어지면 다른 쪽이 기다림
 
-- **정렬로 고르면 느림:** TPU v5e에서 상위 2%를 고르는 데 점수 행렬곱의 27배가 걸림
-- **대응 — 페이지 단위로 고름:** sglang-jax는 64토큰 페이지마다 최댓값 1개를 점수로 씀. 후보가 64분의 1로 줄고, ④도 페이지 단위로 읽게 됨
-- **SparseCore는 안 씀:** 정렬 · 모아 읽기 전용 유닛이지만, DSA에 쓴 공개 구현은 없음
+### 3.4 C. 한 번에 다루는 후보가 적으면 나눠 고르고 한 번 더 고름
 
-#### 정렬 (Ascend 910C) — 색인 점수 커널 안에서 나눠 정렬한 뒤 병합함
+![③ C 한 번에 다루는 후보 수](figures-claude/x26-topk-c.png)
 
-![Ascend 910C — ③ top-k](figures-claude/x12-topk-ascend.png)
+- GPU는 SM 1개가 후보 131,072개를 한 번에 셈. 칸별 개수만 SM 버퍼에 두면 돼서 합칠 일이 없음
+- Ascend는 구간을 나눠 정렬한 뒤 합침. 910C는 k가 2,048까지이고, 입력은 INT8, 색인 head는 64개만 지원함 (950은 k 8,192까지, FP8도 지원)
+- Trainium2는 명령 1개에 6.5만 개 미만만 넣을 수 있음. 대신 16줄 묶음 8개를 GpSimd 코어 8개가 동시에 처리함. 그래서 131,072개를 8묶음으로 나눠 고르고(약 56 µs), 남은 16,384개에서 한 번 더 고름(약 56 µs). 합쳐 약 110 µs임 (AWS 문서의 식으로 계산)
+- TPU용 sglang-jax는 토큰 대신 64토큰 페이지를 고름. 페이지마다 가장 큰 점수 1개만 쓰면 후보가 2,048개로(64분의 1) 줄고, ④도 페이지 32개만 읽으면 됨
 
-- **한 커널에서 ②와 ③을 함:** 행렬 코어가 점수를 만들고, 벡터 코어가 head 합 → 구간마다 정렬 → 병합으로 고름. head별 점수는 메모리를 거쳐 벡터 코어로 감
-- **제한 (910C):** k ≤ 2,048 · 입력은 INT8만 · 색인 head는 64개만 지원함. 950은 k ≤ 8,192와 FP8을 지원함
+### 3.5 정리 — GPU는 3가지를 다 채우고, 다른 디바이스는 1 ~ 2가지에서 막힘
 
-#### 전용 명령 (Trainium2) — top-k 명령이 GpSimd에서 돌고, ④와 같은 코어를 나눠 씀
-
-![Trainium2 — ③ top-k](figures-claude/x13-topk-trainium.png)
-
-- **명령 1개로 고름:** 비용은 (4 × 후보 수 + k) cycle임. 후보 65,536개 · k 2,048이면 GpSimd 1.2 GHz에서 약 220 µs임
-- **한 번에 후보 65,536개 미만:** 128K는 나눠 고른 뒤 합쳐야 함
-- **④와 같은 GpSimd를 씀:** 한쪽이 길어지면 다른 쪽도 늦어짐
-
-**Groq LPU:** 공개 자료에 정렬 명령이 없어서, 비교 · 선택을 다른 명령으로 풀어 써야 함 (추정)
-
-### 3.3 정리
-
-| 디바이스 | B 고르는 방법 | A 맡는 곳 | 시간 · 제한 |
-|---|---|---|---|
-| GPU B200 | 개수 세기 (최대 4번) | SM 1개 (쿼리마다) | 후보 128K에 약 76 µs |
-| TPU | 정렬 → 실제 구현은 페이지 단위 | 벡터 유닛 | 상위 2%에 점수 행렬곱의 27배 (v5e) |
-| Ascend 910C | 나눠 정렬 → 병합 | 벡터 코어 | k ≤ 2,048 · INT8 · 색인 head 64개만 |
-| Trainium2 | top-k 명령 | GpSimd (④와 같이 씀) | 후보 6.5만 개에 약 220 µs |
-| Groq LPU | 정렬 명령 없음 | — | — |
-| HBM 밖 메모리 | GPU와 같음 (점수는 HBM에 둠) | — | — |
+| 디바이스 | A 고르는 방법 | B 맡는 유닛 | C 한 번에 다루는 후보 | 시간 · 제한 |
+|---|---|---|---|---|
+| GPU B200 | 세기 (많아야 4번) | SM 1개, 스레드 512개 | 131,072개를 한 번에 | 약 76 µs (색인 키 읽기의 30배) |
+| TPU | 정렬 | 벡터 유닛 (SparseCore는 안 씀) | 실제 구현은 페이지 점수 2,048개 | 정렬은 점수 계산의 27배 (v5e) |
+| Ascend 910C | 구간 정렬 후 합침 | 벡터 코어 (점수가 메모리를 거침) | k 2,048까지, INT8, 색인 head 64개 | 공개된 시간 없음 |
+| Trainium2 | top-k 명령 (점수 1개에 4 cycle) | GpSimd (④와 나눠 씀) | 명령 1개에 6.5만 개 미만이라 두 번 고름 | 약 110 µs (계산값) |
+| Groq LPU | 정렬 명령 없음 | — | — | 공개 자료 없음 |
+| HBM 밖 메모리 | GPU와 같음 (점수는 HBM에 둠) | GPU와 같음 | GPU와 같음 | GPU와 같음 |
 
 ---
 
@@ -321,7 +316,7 @@
 | `issue_time` | 고른 행 1개의 주소 계산 · 복사 명령 시간 | 0 (읽기와 겹쳐 드러나지 않음) | TPU 약 50 ns · Trainium 전송마다 약 1.3 µs · Ascend 행마다 스칼라 복사 |
 | `unit_move_bytes` | 행렬 ↔ 벡터 코어가 메모리로 주고받는 양 | 0 (같은 코어 안) | Ascend: 점수 · 확률 |
 | `exposed_round_trip` | 미리 읽기로 숨기지 못한 왕복 시간 | 0 | PCIe 1 ~ 1.6 µs · SSD 약 32 µs (미리 읽는 층 수만큼 줄어듦) |
-| `topk_latency(device)` | 쿼리마다 top-k 시간 | 14 µs + 0.47 ns × 후보 수 | Trainium (4 × 후보 수 + k) cycle ÷ 1.2 GHz · TPU 정렬 기반 (공개 식 없음) |
+| `topk_latency(device)` | 쿼리마다 top-k 시간 | 14 µs + 0.47 ns × 후보 수 | Trainium: 단계마다 (4 × 묶음 후보 수 + k) cycle ÷ 1.2 GHz, 128K는 2단계 · TPU 정렬 기반 (공개 식 없음) |
 | `read_efficiency(read_unit)` | 한 번에 읽는 크기별 실제 읽기 속도 비율 | 512 B에서 연속 읽기보다 약 5%p 낮음 | TPU 512 B 단위로 올림 · Trainium 2 KiB 미만에서 급감 · SSD 4 KiB 단위로 올림 |
 | `effective_peak` | 실제로 쓰는 행렬곱 속도 | BF16 · FP8 스펙 | FP8이 없으면 바꾼 형식의 스펙 (Ascend 910C INT8 · Groq 1세대 FP16) |
 | `fixed_time` | 커널 · graph 실행마다 드는 시간 | 커널마다 약 12 ~ 19 µs | Ascend graph마다 0.6 ~ 0.8 ms · Trainium 명령마다 약 100 cycle |
@@ -348,7 +343,7 @@ select_latency = idx_latency + topk_latency(device)
 | GPU: [FlashMLA sparse 설계 문서][fm-sparse] · [FlashMLA B200 decode 커널][fm-b200] · [FlashMLA 나눠 맡기][fm-dispatch] · [DeepGEMM 색인 점수 커널][dg-mqa] · [vLLM top-k 커널][vl-topk] · [vLLM 위치 변환][vl-idx] · [TensorRT-LLM DSA 블로그][b15] · [TensorRT-LLM top-k 블로그][b29] · [GVR 논문][gvr] · [CUDA Best Practices Guide][cuda-bp] · [AMD aiter PR #6670][aiter] · [Walker 2024][walker] | 기준값: ② 384행 나누기 · ③ 칸 세기 (스레드 512개 · 최대 4번) · top-k 식 · ④-1 ~ ④-4 (warp 1개 · 4행 모아 읽기 · 버퍼 2개) · H800 방식 · ⑤ 나눠 맡기 · head 64개씩 · 32 B 단위 · 고정 시간 · 흩어 읽기 효율 |
 | TPU: [Ironwood 문서][tpu7x] · [Pallas TPU 하드웨어][pallas-hw] · [TPU 시스템 구조][tpu-arch] · [SparseCore][sc] · [Ragged Paged Attention 논문][rpa] · [Muse Spark on TPU v7][muse] · [근사 top-k 논문][atopk] · [sglang-jax attention backend][sgjax] | 스펙 · TensorCore 2개 · SparseCore 4개 · 512 B 타일 · 복사 명령 약 50 ns · 복사 대역폭 · top-k 27배 · 페이지 단위 DSA |
 | Ascend: [CANN 분리 구조][cann-arch] · [CANN 데이터 이동][cann-move] · [CloudMatrix384 논문][cm384] · [vllm-ascend SFA 커널][sfa] · [SFA cube 커널 코드][sfa-cube] · [Quant Lightning Indexer][qli] · [SLAI T-Rex 논문][trex] · [Huawei 950 발표][a950] | 행렬 · 벡터 코어 분리 · 512 B 접근 단위 · 행마다 복사 · INT8 KV · indexer 계산 순서 · 정렬 · 병합 · k 제한 · graph 0.6 ~ 0.8 ms · 학습 프로파일 · 950 개선점 |
-| Trainium: [Trainium2 구조][trn2] · [NKI Trainium2 구조 가이드][trn-arch] · [DMA 대역폭 가이드][trn-dma] · [DMA 명령 생성][trn-dge] · [topk 명령][trn-topk] · [MLA decode 커널 문서][trn-mla] · [DSA decode 커널 코드][trn-dsa] · [tensor indirection][trn-ind] | 스펙 · 엔진 4개 · 행렬 128 × 128 · GpSimd 코어 8개 · 1.2 GHz · 전송마다 약 1.3 µs · 2 KiB 권장 · 흩어 읽기 명령은 GpSimd만 만듦 · 16배 · top-k cycle 식 · 칩 안 직접 골라 읽기 |
+| Trainium: [Trainium2 구조][trn2] · [NKI Trainium2 구조 가이드][trn-arch] · [DMA 대역폭 가이드][trn-dma] · [DMA 명령 생성][trn-dge] · [topk 명령][trn-topk] · [MLA decode 커널 문서][trn-mla] · [DSA decode 커널 코드][trn-dsa] · [tensor indirection][trn-ind] | 스펙 · 엔진 4개 · 행렬 128 × 128 · GpSimd 코어 8개 · 1.2 GHz · 전송마다 약 1.3 µs · 2 KiB 권장 · 흩어 읽기 명령은 GpSimd만 만듦 · 16배 · top-k cycle 식 · 묶음 8개 동시 실행 · 칩 안 직접 골라 읽기 |
 | Groq: [Hot Chips 34 발표][hc34] · [ISC 2020 발표][groq20] · [SHIP (MLSys 2026)][ship] · [NVIDIA Groq 3 LPX][lpx] · [LPX 블로그][lpx-blog] | SRAM 용량 · 대역폭 · Gather 명령 · 320 B 단위 · 요청 길이 · attention은 GPU |
 | HBM 밖: [EMOGI][emogi] · [Grace Hopper 측정][gh] · [MFlashKV][mfkv] · [MSA2][msa2] · [InfiniGen][infinigen] | 128 B 요청 · 왕복 시간 · SSD 32 µs · 4 KiB 블록 · 99.3% · 전송 비중 |
 
