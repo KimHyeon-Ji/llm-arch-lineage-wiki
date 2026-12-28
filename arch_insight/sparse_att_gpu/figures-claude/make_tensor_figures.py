@@ -1,4 +1,4 @@
-"""sparse-attention-tensor-dataflow-claude.md 그림 (입문판) — t01 ~ t08.
+"""sparse-attention-tensor-dataflow-claude.md 그림 (입문판) — t01 ~ t08 + 자세히 그림 (t05b · t06b · t06c · t07a ~ t07d · t08b).
 
   python make_tensor_figures.py        → 이 폴더에 t01 ~ t08 (*.svg · *.png, PNG는 headless Chrome 2배)
   python make_tensor_figures.py t05    → 이름에 t05가 들어간 그림만
@@ -440,7 +440,7 @@ def t07_gather():
     arrow(f, 128, ty + 140, 128, cy + 82, AXIS, 1.8)
     arrow(f, 272, ty + 92, 176, cy + 82, AXIS, 1.8)
     arrow(f, 194, cy + 100, 590, cy + 100, INK, 1.8)
-    f.text(392, cy + 90, "행마다 읽기 요청", 14, "middle", 400, MUTED)
+    f.text(392, cy + 90, "모아 읽기 명령 (4행씩)", 14, "middle", 400, MUTED)
     n = len(hits)
     for k, (hx, hy) in enumerate(hits):
         ex = 612 + k * (144 / (n - 1))
@@ -492,7 +492,454 @@ def t08_attn():
     save(f)
 
 
-ALL = [t01_row, t02_hw, t03_map, t04_proj, t05_index, t06_topk, t07_gather, t08_attn]
+# ================================================================ 자세히 그림 (t05b · t06b · t06c · t07a ~ t07d · t08b)
+def rect_a(f, x, y, w, h, color, a=1.0, rx=2.0, stroke="none", sw=1.2):
+    f.raw(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{rx}" fill="{color}" '
+          f'fill-opacity="{a:.2f}" stroke="{stroke}" stroke-width="{sw}"/>')
+
+
+def brace(f, x1, x2, y, label=None, color=MUTED, size=14.5, down=True, weight=600):
+    """범위 괄호. down=True면 y에서 아래로 꺾음 · 글자는 괄호 아래."""
+    d = 8 if down else -8
+    f.line(x1, y, x1, y + d, color, 1.5)
+    f.line(x2, y, x2, y + d, color, 1.5)
+    f.line(x1, y + d, x2, y + d, color, 1.5)
+    if label:
+        f.text((x1 + x2) / 2, y + d + (20 if down else -8), label, size, "middle", weight, color)
+
+
+SUB4 = ["④-1 위치 → 행 번호", "④-2 주소 · scale", "④-3 모아 읽기", "④-4 변환 · 넘기기"]
+
+
+def sub_map(f, y, labels, cur):
+    """④ 자세히 그림의 맨 위 지도. 지금 단계 = 검정 · 나머지 = 노랑 (④ 색)."""
+    gap = 30
+    n = len(labels)
+    w = (f.w - 80 - gap * (n - 1)) / n
+    for i, s in enumerate(labels):
+        x = 40 + i * (w + gap)
+        if i == cur:
+            f.rect(x, y, w, 34, INK, INK, 17, 1.5)
+            f.text(x + w / 2, y + 22.5, s, 15, "middle", 700, WHITE)
+        else:
+            f.rect(x, y, w, 34, HL, HL_E, 17, 1.2)
+            f.text(x + w / 2, y + 22.5, s, 15, "middle", 500, MUTED)
+        if i < n - 1:
+            arrow(f, x + w + 4, y + 17, x + w + gap - 3, y + 17, AXIS, 1.6)
+
+
+def frame_sub(name, ttl, sub, cur, mh, ch, gap=84, w=1200):
+    """④ 자세히 그림 틀 = frame과 같고, 맨 위 지도만 ④-1 ~ ④-4."""
+    my = 160
+    cy = my + mh + gap
+    f = Fig(name, w, cy + ch + 26)
+    title2(f, ttl, sub)
+    sub_map(f, 102, SUB4, cur)
+    f.rect(40, my, w - 80, mh, MEMBAND, MEMBAND_E, 14, 1.5)
+    f.text(60, my + 30, "메모리 (HBM)", 17, weight=700, color=MEM)
+    f.rect(40, cy, w - 80, ch, BOX, BOX_E, 14, 1.5)
+    f.text(60, cy + 30, "칩 (SM)", 17, weight=700, color=INK)
+    return f, my, cy
+
+
+def card2(f, x, y, w, h, head, line=None, color=INK, fill=WHITE, stroke=BOX_E, size=16):
+    """작은 카드: 굵은 제목 1줄 + 보조 1줄."""
+    f.rect(x, y, w, h, fill, stroke, 10, 1.5)
+    f.text(x + w / 2, y + 30, head, size, "middle", 700, color)
+    if line:
+        f.text(x + w / 2, y + 54, line, 13.5, "middle", 400, MUTED)
+
+
+# ---------------------------------------------------------------- t05b ② 나눠 맡기
+def t05b_split():
+    f, my, cy = frame("t05b-index-split", "② 나눠 맡기 — SM 148개가 색인 키를 나눠 맡아, 모두 동시에 계산함",
+                      "B200 (DeepGEMM 커널) · 요청 1개 · 문맥 128K · 칸 수는 줄여 그림", 1, 150, 290, gap=72)
+    W, n = 236, 14
+    segs = [70, 326, 582, 890]
+    names = ["SM 0", "SM 1", "SM 2", "SM 147"]
+    f.text(200, my + 30, "색인 키 131,072행", 16, weight=700, color=IDX)
+    by = my + 84
+    cw = W / n
+    for k, sx in enumerate(segs):
+        for p in range(n):
+            a = 1.0 if (k == 0 and p == 0) else .45
+            rect_a(f, sx + p * cw, by, cw - 1.6, 40, IDX, a, 2)
+    f.text(segs[2] + W + 36, by + 26, "…", 18, "middle", 700, MUTED)
+    brace(f, segs[0], segs[0] + cw - 1.6, by - 6, None, IDX, down=False)
+    f.text(segs[0], by - 22, "64행 = 페이지 1개 (복사 1번)", 14.5, weight=700, color=IDX)
+    # 칩: SM 상자
+    bty = cy + 48
+    off, step, bw = 50, 44, 40
+    for k, sx in enumerate(segs):
+        arrow(f, sx + W / 2, by + 46, sx + W / 2, bty - 6, IDX, 2.2)
+        f.rect(sx, bty, W, 136, WHITE, BOX_E, 12, 1.4)
+        f.text(sx + 14, bty + 26, names[k], 15, weight=700)
+        for j in range(3):
+            rx = sx + off + j * step
+            for p in range(6):
+                rect_a(f, rx + p * (bw / 6), bty + 44, bw / 6 - 1, 22, IDX, .85, 1)
+            f.rect(sx + off + (j + 1) * step, bty + 82, bw, 22, INK, rx=4)
+        if k == 0:
+            f.text(sx + 14, bty + 61, "읽기", 13.5, color=MUTED)
+            f.text(sx + 14, bty + 99, "계산", 13.5, color=MUTED)
+            arrow(f, sx + off, bty + 120, sx + off + 2 * step + bw, bty + 120, AXIS, 1.4)
+            f.text(sx + off + 2 * step + bw + 6, bty + 125, "시간", 13, color=MUTED)
+    f.text(segs[2] + W + 36, bty + 74, "…", 18, "middle", 700, MUTED)
+    f.text(segs[0] + W / 2 + 12, by + 76, "자기 구간만 읽음", 14, weight=700, color=IDX)
+    brace(f, segs[0], segs[3] + W, bty + 150, "SM 148개가 동시에 — 각자 자기 구간을 앞에서부터", INK, 15, weight=700)
+    # 범례
+    lx, ly = 300, bty + 222
+    for p in range(6):
+        rect_a(f, lx + p * 4.4, ly - 13, 3.6, 16, IDX, .85, 1)
+    f.text(lx + 34, ly, "읽기 = 페이지 6개 (384행)", 14)
+    f.rect(lx + 250, ly - 13, 28, 16, INK, rx=3)
+    f.text(lx + 286, ly, "계산 = 384행을 한 번에 곱함 (행렬 유닛)", 14)
+    save(f)
+
+
+# ---------------------------------------------------------------- t06b ③ top-k 예시
+def t06b_example():
+    f = Fig("t06b-topk-example", 1200, 612)
+    title2(f, "③ top-k 예시 — 앞자리로 칸을 나눠 개수를 세고, 경계 칸만 다음 자리로 다시 셈",
+           "예: 점수 16개에서 큰 4개 고르기 · 실제 커널은 점수 131,072개에서 2,048개를 칸 2,048개로 고름")
+    scores = [412, 735, 128, 951, 263, 772, 590, 318, 724, 846, 205, 637, 159, 381, 476, 540]
+    x0, y0 = 150, 112
+    f.text(40, y0 + 23, "점수 16개", 16, weight=700, color=CMP)
+    for i, s in enumerate(scores):
+        x = x0 + i * 62
+        f.rect(x, y0, 56, 34, WHITE, CMP, 6, 1.4)
+        f.text(x + 28, y0 + 23, str(s), 15.5, "middle", 600)
+
+    def panel(px, num, head, counts, sel, edge, cum, chips, axis):
+        f.rect(px, 168, 550, 420, BOX, BOX_E, 14, 1.3)
+        stag(f, px + 20, 204, num, head, 17)
+        base = 380
+        hx = px + 36
+        for b, c in enumerate(counts):
+            x = hx + b * 49
+            if b in sel:
+                fill, st, sw = CMP, CMP, 1.2
+            elif b == edge:
+                fill, st, sw = HL, HL_E, 2.2
+            else:
+                fill, st, sw = GRAY_L, GRAY_M, 1.1
+            h = c * 34
+            if c:
+                f.rect(x, base - h, 40, h, fill, st, 3, sw)
+                f.text(x + 20, base - h - 8, str(c), 14.5, "middle", 700, INK if b not in sel else CMP)
+            f.text(x + 20, base + 21, str(b), 14.5, "middle", 600, MUTED)
+        f.line(hx - 6, base, hx + 10 * 49 - 3, base, MUTED, 1.4)
+        f.text(hx + 245, base + 44, axis, 14, "middle", 400, MUTED)
+        # 비교: 큰 칸부터 누적
+        cy_ = 242
+        pts = []
+        for b, v in cum:
+            x = hx + b * 49 + 20
+            f.rect(x - 13, cy_ - 13, 26, 26, WHITE, INK, 13, 1.5)
+            f.text(x, cy_ + 5.5, str(v), 14, "middle", 700)
+            pts.append(x)
+        for a, b in zip(pts[:-1], pts[1:]):
+            arrow(f, a - 15, cy_, b + 16, cy_, INK, 1.6)
+        return base
+
+    b1 = panel(40, 1, "백의 자리로 칸 나누기 → 세기", [0, 2, 2, 2, 2, 2, 1, 3, 1, 1], (8, 9), 7,
+               [(9, 1), (8, 2), (7, 5)], None, "백의 자리")
+    f.text(76, 278, "비교: 큰 칸부터 더해 4에 닿는 칸 = 경계 칸 (7)", 14, color=INK)
+    b2 = panel(610, 2, "경계 칸(7xx)만 십의 자리로 → 세기", [0, 0, 1, 1, 0, 0, 0, 1, 0, 0], (3, 7), None,
+               [(7, 1), (3, 2)], None, "십의 자리 (7xx 3개만)")
+    f.text(646, 278, "비교: 남은 2개를 더하면 딱 2 → 여기서 끝", 14, color=INK)
+
+    def chip(x, y, s, fill, color, stroke="none"):
+        w = text_w(s, 14.5) + 24
+        f.rect(x, y, w, 28, fill, stroke, 8, 1.4)
+        f.text(x + 12, y + 19.5, s, 14.5, weight=700, color=color)
+        return w
+
+    chip(76, 466, "확정 2개: 951 · 846", CMP, WHITE)
+    chip(76, 502, "다시 셀 후보 3개: 772 · 735 · 724", HL, INK, HL_E)
+    chip(76, 538, "버림 11개", GRAY_L, MUTED)
+    chip(646, 466, "확정 2개: 772 · 735", CMP, WHITE)
+    chip(646, 502, "버림 1개: 724", GRAY_L, MUTED)
+    f.rect(646, 538, 470, 32, INK, rx=8)
+    f.text(662, 560, "큰 4개 = 951 · 846 · 772 · 735", 15.5, weight=700, color=WHITE)
+    save(f)
+
+
+# ---------------------------------------------------------------- t06c ③ 하드웨어에서
+def t06c_hw():
+    f, my, cy = frame("t06c-topk-hw", "③ top-k를 하드웨어에서 — SM 1개가 스레드 512개로 세기를 최대 4번 반복함",
+                      "B200 · 쿼리 1개 = SM 1개 · 칸 2,048개 · 반복할 때마다 점수를 다시 읽음", 2, 128, 300)
+    ty = my + 62
+    f.text(250, my + 30, "점수 131,072개 (0.5 MB)", 16, weight=700, color=CMP)
+    cells(f, 250, ty, 1, 30, CMP, cs=12, fn=lambda i, j: .15 + .5 * (((j * 7) % 9) / 8))
+    f.text(860, my + 30, "고른 위치 2,048개 → ④", 16, weight=700, color=IDX)
+    cells(f, 860, ty, 1, 16, IDX, cs=14, a=.9)
+    # SM 148개
+    gx, gy = 70, cy + 58
+    for k in range(148):
+        r, c = divmod(k, 12)
+        f.rect(gx + c * 15, gy + r * 15, 12, 12, INK if k == 0 else GRAY_L, "none", 2)
+    f.text(gx + 90, gy + 222, "SM 148개 중 1개만 일함", 15, "middle", 700)
+    # 반복 1번 = 카드 4장
+    xs = [290, 508, 726, 944]
+    top, w, h = cy + 72, 200, 104
+    heads = ["① 칸 번호", "② 세기 (+1)", "③ 기다림", "④ 비교"]
+    lines = ["점수의 앞자리 → 0 ~ 2,047", "버퍼 안 칸 2,048개", "모든 스레드가 끝날 때까지", "큰 칸부터 더해 경계 칸 찾기"]
+    for k, x in enumerate(xs):
+        red = k == 2
+        card2(f, x, top, w, h, heads[k], lines[k], BAD if red else INK, BAD_L if red else WHITE,
+              BAD if red else BOX_E)
+        if k < 3:
+            arrow(f, x + w + 4, top + h / 2, xs[k + 1] - 4, top + h / 2, INK, 1.8)
+    unit(f, xs[0] + w / 2, top + h - 12, "벡터", "vec", "middle", 13.5)
+    unit(f, xs[3] + w / 2, top + h - 12, "벡터 · 스칼라", "vec", "middle", 13.5)
+    # 다시 돌기
+    lx1, lx2, ly = xs[3] + w / 2, xs[0] + w / 2, top + h + 46
+    f.line(lx1, top + h + 6, lx1, ly, INK, 1.8)
+    f.line(lx1, ly, lx2, ly, INK, 1.8)
+    arrow(f, lx2, ly, lx2, top + h + 8, INK, 1.8)
+    f.text((lx1 + lx2) / 2, ly + 26, "경계 칸에 든 점수만 다음 자리로 다시 셈 (최대 4번)", 15, "middle", 700)
+    xfer(f, xs[0] + w / 2, ty + 20, top - 6, "반복마다 읽기", CMP, ly=my + 108)
+    xfer(f, xs[3] + 120, top - 6, ty + 20, "경계보다 큰 위치 쓰기", IDX, side="left", ly=my + 108)
+    save(f)
+
+
+# ---------------------------------------------------------------- t07a ④-1 위치 → 행 번호
+def t07a_row():
+    f, my, cy = frame_sub("t07a-gather-row", "④-1 위치 → 행 번호 — 페이지 표를 찾아, 고른 위치를 KV cache의 행 번호로 바꿈",
+                          "attention 전에 도는 작은 변환 단계 (vLLM) · 위치 2,048개를 스레드 여러 개가 동시에 바꿈", 0, 232, 160)
+    ty = my + 70
+    f.text(80, ty - 14, "고른 위치 (③)", 16, weight=700, color=IDX)
+    for k, s_ in enumerate(("165", "3,018", "…")):
+        hi = k == 0
+        f.rect(80, ty + k * 34, 110, 28, IDX if hi else IDX_L, IDX, 6, 1.4)
+        f.text(135, ty + k * 34 + 19.5, s_, 15, "middle", 700, WHITE if hi else IDX)
+    # 페이지 표
+    px = 470
+    f.text(px, ty - 14, "페이지 표 (이 요청)", 16, weight=700)
+    rows = [("칸", "페이지 번호"), ("0", "4,210"), ("1", "88"), ("2", "907"), ("⋮", "⋮"), ("47", "12")]
+    for k, (a, b) in enumerate(rows):
+        y = ty + k * 24
+        head, hi = k == 0, k == 3
+        if head:
+            f.text(px + 28, y + 15, a, 13, "middle", 700, MUTED)
+            f.text(px + 105, y + 15, b, 13, "middle", 700, MUTED)
+            continue
+        f.rect(px, y, 56, 22, HL if hi else GRAY_L, HL_E if hi else GRAY_M, 3, 1.2)
+        f.rect(px + 60, y, 90, 22, HL if hi else WHITE, HL_E if hi else GRAY_M, 3, 1.2)
+        f.text(px + 28, y + 16, a, 13.5, "middle", 600, MUTED)
+        f.text(px + 105, y + 16, b, 13.5, "middle", 700 if hi else 500)
+    f.text(900, ty - 14, "행 번호 → ④-2", 16, weight=700, color=MEM)
+    for k, s_ in enumerate(("58,085", "778", "…")):
+        hi = k == 0
+        f.rect(900, ty + k * 34, 110, 28, MEM if hi else MEM_L, MEM, 6, 1.4)
+        f.text(955, ty + k * 34 + 19.5, s_, 15, "middle", 700, WHITE if hi else MEM)
+    # 칩: 계산 3번
+    top, h = cy + 44, 100
+    cs = [(80, 260, "165 ÷ 64 = 2 … 37", "칸 2 · 페이지 안 37번째"),
+          (420, 260, "표[2] = 907", "칸 2의 페이지 번호"),
+          (760, 340, "907 × 64 + 37 = 58,085", "KV cache 전체의 행 번호")]
+    for k, (x, w, head, line) in enumerate(cs):
+        card2(f, x, top, w, h, head, line)
+        if k < 2:
+            arrow(f, x + w + 4, top + h / 2, cs[k + 1][0] - 4, top + h / 2, INK, 1.8)
+    unit(f, 80 + 130, top + h - 12, "스칼라", "sca", "middle", 13.5)
+    unit(f, 760 + 170, top + h - 12, "스칼라", "sca", "middle", 13.5)
+    xfer(f, 135, ty + 104, top - 6, "읽기", IDX, ly=my + 268)
+    xfer(f, px + 105, ty + 148, top - 6, "표 1칸 읽기", MUTED, ly=my + 268)
+    xfer(f, 955, top - 6, ty + 104, "쓰기 (8 KB)", MEM, ly=my + 268)
+    save(f)
+
+
+# ---------------------------------------------------------------- t07b ④-2 주소 · scale
+def t07b_addr():
+    f, my, cy = frame_sub("t07b-gather-addr", "④-2 주소 · scale — 스레드 32개가 64행의 주소를 계산하고, scale을 먼저 읽어 둠",
+                          "B200 FlashMLA · 64행 타일마다 · 스레드 1개가 2행씩 맡음 · 다음 타일의 행 번호를 미리 읽어 둠", 1, 180, 236)
+    ty = my + 70
+    sx = 250
+    f.text(sx, ty - 14, "행 번호 2,048개 (④-1)", 16, weight=700, color=MEM)
+    for k in range(10):
+        x = sx + k * 34
+        a = 1.0 if k == 0 else (.5 if k == 1 else .15)
+        rect_a(f, x, ty, 30, 30, MEM, a, 4, MEM, 1.1)
+    f.text(sx + 10 * 34 + 8, ty + 21, "… 32개", 14, color=MUTED)
+    f.text(sx + 15, ty + 52, "지금", 13.5, "middle", 700, MEM)
+    f.text(sx + 49, ty + 52, "다음 (미리 읽음)", 13.5, "start", 400, MUTED)
+    # KV 행 1개
+    rx, rw = 700, 420
+    f.text(rx, ty - 14, "KV cache — 907번 페이지의 37번째 행", 16, weight=700, color=MEM)
+    v, s_, r = 512 / 656 * rw, 16 / 656 * rw, 128 / 656 * rw
+    f.rect(rx, ty, v, 40, MEM_L, MEM, 4, 1.2)
+    f.rect(rx + v, ty, s_, 40, CVT, CVT, 0, 1.2)
+    f.rect(rx + v + s_, ty, r, 40, RP, RP, 4, 1.2)
+    f.text(rx + v / 2, ty + 26, "값 512 B (④-3이 읽음)", 14.5, "middle", 600, MEM)
+    f.text(rx + v + s_ + r / 2, ty + 26, "RoPE", 13.5, "middle", 700)
+    f.text(rx + v + s_ / 2, ty + 62, "scale 16 B", 14, "middle", 700, CVT_T)
+    # 칩: 스레드 32개
+    lt = cy + 44
+    f.text(sx + 40, cy + 30, "스레드 32개 (warp 1개) — 1개가 2행씩 = 64행", 15, weight=700)
+    for k in range(32):
+        f.rect(sx + k * 20, lt, 16, 22, INK if k == 0 else GRAY_L, "none", 3)
+    f.text(sx + 8, lt + 42, "스레드 0", 13.5, "middle", 700)
+    route(f, [(sx + 8, lt + 48), (sx + 8, lt + 92), (sx + 40, lt + 92)], INK, 1.6)
+    top = lt + 60
+    card2(f, sx + 44, top, 236, 64, "행 58,085 ÷ 64", "= 907 (페이지) · 나머지 37 (칸)")
+    arrow(f, sx + 284, top + 32, sx + 312, top + 32, INK, 1.8)
+    card2(f, sx + 316, top, 380, 64, "주소 = 시작 + 907 × 페이지 크기 + 37 × 656 B", None, size=15)
+    unit(f, sx + 316 + 190, top + 100, "스칼라", "sca", "middle", 13.5)
+    arrow(f, sx + 700, top + 32, 958, top + 32, INK, 1.8)
+    # 버퍼
+    bx = 962
+    f.rect(bx, top - 30, 170, 124, WHITE, BOX_E, 12, 1.4)
+    f.text(bx + 85, top - 4, "버퍼", 16, "middle", 700)
+    f.text(bx + 85, top + 22, "주소 64개", 14.5, "middle")
+    f.text(bx + 85, top + 44, "scale 64개", 14.5, "middle")
+    badge(f, bx + 85, top + 80, "다 찼음 → ④-3", GOOD_L, GOOD, GOOD, "middle", 13.5)
+    xfer(f, sx + 15, ty + 60, lt - 6, "읽기 (행 번호 64개)", MEM, ly=my + 226)
+    xfer(f, rx + v + s_ / 2, ty + 70, top - 36, "scale 읽기", CVT_T, side="left", ly=my + 226)
+    save(f)
+
+
+# ---------------------------------------------------------------- t07c ④-3 모아 읽기
+def t07c_copy():
+    f, my, cy = frame_sub("t07c-gather-copy", "④-3 모아 읽기 — 스레드 1개가 '4행 모아 읽기' 명령을 내고, 복사 장치가 가져옴",
+                          "B200 FlashMLA · 명령 1개 = 주소가 다른 4행 · 64행 타일 1개 = 값 명령 16개 + RoPE 명령 32개", 2, 176, 250)
+    ty = my + 50
+    f.text(250, my + 30, "KV cache — 64토큰 페이지 여러 개", 16, weight=700, color=MEM)
+    sel = {0: [6], 2: [2], 5: [8], 7: [4]}
+    hits = []
+    for p in range(9):
+        px = 250 + p * 98
+        f.rect(px, ty, 86, 112, WHITE, "#b9d3f3", 6, 1.3)
+        for r in range(10):
+            yy = ty + 7 + r * 10.2
+            on = r in sel.get(p, [])
+            f.rect(px + 7, yy, 72, 6.5, MEM if on else MEM_L, rx=2)
+            if on:
+                hits.append((px + 43, yy + 6.5))
+    # 칩: 명령 내는 스레드 → 복사 장치 → 버퍼
+    top = cy + 60
+    unit(f, 80, top + 30, "스레드 1개", "sca")
+    f.rect(80, top + 52, 196, 70, WHITE, INK, 8, 1.5)
+    f.text(178, top + 78, "4행 모아 읽기", 15, "middle", 700)
+    f.text(178, top + 104, "주소 4개 · 1번에", 13.5, "middle", 400, MUTED)
+    f.text(178, top + 150, "× 16번 (값) · × 32번 (RoPE)", 14, "middle", 700)
+    f.text(178, top + 174, "기다리지 않고 연달아 냄", 13.5, "middle", 400, MUTED)
+    arrow(f, 280, top + 87, 380, top + 87, INK, 1.8)
+    # 복사 장치
+    f.rect(384, top + 46, 200, 82, INK, INK, 12, 1.5)
+    f.text(484, top + 80, "복사 장치", 17, "middle", 700, WHITE)
+    f.text(484, top + 106, "(TMA · SM마다 1개)", 13.5, "middle", 400, "#c9ccd6")
+    for k, (hx, hy) in enumerate(hits):
+        ex = 430 + k * 36
+        arrow(f, hx, hy + 2, ex, top + 42, MEM, 1.8)
+    f.text(1000, my + 214, "4행이 1번에 옴", 15, "end", 700, MEM)
+    arrow(f, 588, top + 87, 690, top + 87, INK, 1.8)
+    # 버퍼
+    bx = 694
+    cells(f, bx, top + 12, 16, 16, MEM, cs=9.5, fn=lambda i, j: .95 if i < 4 else (.35 if i < 8 else 0.08))
+    f.text(bx + 76, top + 186, "버퍼 — 값 64행 (FP8)", 14.5, "middle", 700, MEM)
+    f.text(bx + 170, top + 34, "← 방금 온 4행", 13.5, color=MEM, weight=700)
+    f.text(bx + 170, top + 72, "← 오는 중", 13.5, color=MUTED)
+    f.text(bx + 170, top + 136, "← 아직", 13.5, color=MUTED)
+    save(f)
+
+
+# ---------------------------------------------------------------- t07d ④-4 변환 · 넘기기
+def t07d_convert():
+    f, my, cy = frame_sub("t07d-gather-convert", "④-4 변환 · 넘기기 — FP8을 BF16으로 바꿔 타일을 채우고, 버퍼 2개로 계산과 겹침",
+                          "B200 FlashMLA · 변환 = 스레드 128개 · 버퍼마다 신호 2개 (다 찼음 · 다 씀) · RoPE는 BF16이라 바로 타일로", 3, 100, 390, gap=72)
+    f.text(250, my + 30, "KV cache", 16, weight=700, color=MEM)
+    cells(f, 250, my + 50, 2, 30, MEM, cs=12, fn=lambda i, j: .9 if (i * 7 + j * 3) % 11 == 0 else .14)
+    top = cy + 54
+    # 위: 버퍼 흐름
+    f.text(80, top + 8, "원본 버퍼 2개 (FP8)", 14.5, weight=700, color=MEM)
+    cells(f, 80, top + 22, 6, 10, MEM, cs=10, a=.9)
+    cells(f, 196, top + 22, 6, 10, MEM, cs=10, fn=lambda i, j: .9 if i < 3 else .1)
+    xfer(f, 246, my + 82, top + 16, "④-3: 다음 타일이 오는 중", MEM, ly=my + 132, sw=2.4)
+    arrow(f, 304, top + 52, 340, top + 52, INK, 1.8)
+    w = unit(f, 344, top + 58, "× scale → BF16", "vec")
+    arrow(f, 348 + w, top + 52, 520, top + 52, INK, 1.8)
+    f.text(524, top + 8, "타일 버퍼 2개 (BF16)", 14.5, weight=700, color=MEM)
+    cells(f, 524, top + 22, 6, 12, MEM, cs=10, fn=lambda i, j: (RP, .95) if j >= 10 else (MEM, .9))
+    cells(f, 660, top + 22, 6, 12, MEM, cs=10, fn=lambda i, j: (RP, .95) if j >= 10 else (MEM, .9))
+    badge(f, 524, top + 112, "다 찼음 →", GOOD_L, GOOD, GOOD, size=13.5)
+    badge(f, 640, top + 112, "← 다 씀", GRAY_L, GRAY_M, MUTED, size=13.5)
+    arrow(f, 784, top + 52, 840, top + 52, INK, 1.8)
+    unit(f, 844, top + 58, "⑤ 행렬 유닛", "mat")
+    # 아래: 시간 흐름
+    t0, ty0, sw_ = 250, top + 184, 120
+    rowsn = [("④-3 모아 읽기", MEM, .85), ("④-4 변환", CVT, .9), ("⑤ 계산", INK, 1.0)]
+    for r, (s, col, a) in enumerate(rowsn):
+        y = ty0 + r * 40
+        f.text(t0 - 16, y + 20, s, 14.5, "end", 700)
+        for k in range(5 - r if r < 2 else 4):
+            x = t0 + (k + r) * sw_
+            if x + sw_ - 8 > 1140:
+                break
+            rect_a(f, x, y, sw_ - 8, 28, col, a, 5)
+            f.text(x + (sw_ - 8) / 2, y + 19, f"타일 {k + 1}", 13.5, "middle", 700, WHITE)
+    arrow(f, t0, ty0 + 128, 1130, ty0 + 128, AXIS, 1.4)
+    f.text(1130, ty0 + 150, "시간", 13.5, "end", 400, MUTED)
+    f.rect(t0 + 2 * sw_ - 4, ty0 - 8, sw_, 3 * 40 + 4, "none", BAD, 6, 2.0)
+    f.text(t0 + 2.5 * sw_ - 4, ty0 - 18, "같은 시간에 세 일이 함께 돎", 14.5, "middle", 700, BAD)
+    save(f)
+
+
+# ---------------------------------------------------------------- t08b ⑤ 나눠 맡기
+def t08b_split():
+    f, my, cy = frame("t08b-attn-split", "⑤ 나눠 맡기 — 타일 결과를 합쳐야 해서, 요청이 적으면 나눠 계산한 뒤 다시 합침",
+                      "B200 FlashMLA · 요청 1개 = 64행 타일 32개 · SM마다 일의 양을 같게 나눔", 4, 128, 268, gap=78)
+    f.line(600, my + 12, 600, cy + 256, GRAY_M, 1.4, "5 5")
+    # 왼쪽: 요청이 많을 때
+    f.text(80, cy + 64, "요청이 SM보다 많을 때", 16, weight=700)
+    f.text(80, my + 64, "출력 (요청마다 1개)", 15, weight=700, color=CMP)
+    cells(f, 80, my + 78, 1, 26, CMP, cs=14, a=.9)
+    rows = [("SM 0", "요청 0"), ("SM 1", "요청 1"), (None, None), ("SM 147", "요청 147")]
+    for k, (sm, rq) in enumerate(rows):
+        y = cy + 92 + k * 38
+        if sm is None:
+            f.text(140, y + 18, "⋮", 16, "middle", 700, MUTED)
+            continue
+        f.text(80, y + 18, sm, 14.5, weight=700)
+        for t in range(8):
+            rect_a(f, 150 + t * 20, y + 2, 16, 20, MEM, .85, 2)
+        f.text(316, y + 18, "… 32개", 13.5, color=MUTED)
+        arrow(f, 376, y + 12, 410, y + 12, INK, 1.6)
+        rect_a(f, 414, y + 2, 40, 20, CMP, .9, 3)
+    f.text(150, cy + 250, "SM마다 요청 1개의 타일 32개를 차례로", 14, color=MUTED)
+    xfer(f, 434, cy + 86, my + 98, "다 끝나면 1번 쓰기", CMP, ly=my + 132, sw=2.4)
+    # 오른쪽: 요청 1개
+    f.text(640, cy + 64, "요청 1개일 때", 16, weight=700)
+    f.text(640, my + 64, "부분 출력 32개 (FP32)", 15, weight=700, color=CMP)
+    cells(f, 640, my + 78, 1, 12, CMP, cs=14, a=.35)
+    f.text(1000, my + 64, "출력", 15, weight=700, color=CMP)
+    cells(f, 1000, my + 78, 1, 8, CMP, cs=14, a=.9)
+    rows = [("SM 0", "타일 0"), ("SM 1", "타일 1"), (None, None), ("SM 31", "타일 31")]
+    for k, (sm, tl) in enumerate(rows):
+        y = cy + 92 + k * 38
+        if sm is None:
+            f.text(700, y + 18, "⋮", 16, "middle", 700, MUTED)
+            continue
+        f.text(640, y + 18, sm, 14.5, weight=700)
+        rect_a(f, 706, y + 2, 16, 20, MEM, .85, 2)
+        f.text(732, y + 18, tl, 13.5, color=MUTED)
+        arrow(f, 790, y + 12, 820, y + 12, INK, 1.6)
+        rect_a(f, 824, y + 2, 40, 20, CMP, .35, 3)
+    f.text(706, cy + 250, "SM 32개가 타일 1개씩 · 나머지 SM은 쉼", 14, color=MUTED)
+    xfer(f, 760, cy + 86, my + 98, "쓰기", CMP, side="left", ly=my + 132, sw=2.4)
+    # 합치기 (다른 커널)
+    ux = 1000
+    w = unit(f, ux, cy + 168, "합치기", "vec")
+    route(f, [(796, my + 98), (796, my + 118), (1024, my + 118), (1024, cy + 140)], CMP, 2.0, "6 4")
+    f.text(1012, my + 160, "다시 읽기", 14, "end", 700, CMP)
+    xfer(f, ux + w - 10, cy + 140, my + 98, "", CMP, sw=2.4)
+    badge(f, ux + w / 2, cy + 214, "32개가 다 끝나야 시작", BAD_L, BAD, BAD, "middle", 13.5)
+    save(f)
+
+
+ALL = [t01_row, t02_hw, t03_map, t04_proj, t05_index, t06_topk, t07_gather, t08_attn,
+       t05b_split, t06b_example, t06c_hw, t07a_row, t07b_addr, t07c_copy, t07d_convert, t08b_split]
 
 if __name__ == "__main__":
     keys = sys.argv[1:]
