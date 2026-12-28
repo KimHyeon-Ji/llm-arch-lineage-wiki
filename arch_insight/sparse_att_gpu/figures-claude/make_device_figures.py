@@ -25,7 +25,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from make_figures import (Fig, arrow, save, text_w, INK, MUTED, AXIS, BOX, BOX_E, MEM, MEM_L, CMP, CMP_L, IDX,  # noqa: E402
+from make_figures import (Fig, arrow, save, text_w, INK, MUTED, AXIS, BOX, BOX_E, MEM, MEM_L, CMP, CMP_L, IDX, IDX_L,  # noqa: E402
                           GRAY_L, GRAY_M)
 from make_tensor_figures import (WHITE, BAD, BAD_L, GOOD, GOOD_L, WARN, WARN_L, MEMBAND, MEMBAND_E, HL, HL_E,  # noqa: E402
                                  title2, cells, unit, badge, stag, shade, route)
@@ -97,7 +97,7 @@ def x01_need():
 # ---------------------------------------------------------------- x03 ⑤ attention
 def x03_attn():
     f = Fig("x03-attn", 1200, 440)
-    title2(f, "⑤ A 행렬 ↔ 벡터 유닛의 위치 — Ascend만 중간 결과가 메모리를 거침",
+    title2(f, "⑤ A. 행렬 유닛과 벡터 유닛의 위치 — Ascend만 중간 결과가 메모리를 거침",
            "QKᵀ (행렬) → softmax (벡터) → PV (행렬) · 64행 타일 32개마다 반복")
     ops = (("QKᵀ", "mat"), ("softmax", "vec"), ("PV", "mat"))
     for px, name in ((40, "GPU · TPU · Trainium"), (620, "Ascend 910C")):
@@ -360,26 +360,73 @@ def flow_top(f, h):
 
 
 def x06_gather_flow():
-    f = Fig("x06-gather-flow", 1320, 468)
-    title2(f, "④ 모아 오기 — 흐름은 어느 디바이스나 같고, 손해는 4곳에서 생김",
-           "고른 행 2,048개 (656 B씩 · 주소가 모두 다름) · 빨간 글자 = 디바이스에 따라 손해가 생기는 곳")
-    my = flow_top(f, 340)
-    hot = {1: 2, 3: 0, 4: 3, 6: 1, 8: 4, 9: 2}          # 페이지 → 고른 행
-    for p in range(11):
-        x = 190 + p * 96
-        for r in range(5):
-            f.rect(x, my + 12 + r * 10, 80, 7, MEM if hot.get(p) == r else "#c9dcf5", rx=2)
-    cy = 272
-    xs = step_row(f, cy, [("④-1 위치 → 행 번호", "페이지 표 찾기", [("스칼라", "sca")]),
-                          ("④-2 행 번호 → 주소", "곱셈 · 덧셈", [("스칼라", "sca")]),
-                          ("④-3 복사 명령", "주소마다 명령 → 옮김", [("스칼라", "sca"), ("복사 장치", "dma")]),
-                          ("④-4 형식 변환 → ⑤", "FP8 × scale → BF16", [("벡터", "vec")])])
-    ax = xs[2][0] + 150
-    arrow(f, ax, my + 74, ax, cy - 4, MEM, 2.6)
-    fac(f, ax + 16, my + 104, "C", "최소 읽기 단위 ↔ 행 656 B")
-    fac(f, xs[1][0] + 18, cy + 144, "A", "주소 · 명령을 내는 곳의 수")
-    fac(f, xs[2][0] + 18, cy + 144, "B", "명령 1개가 옮기는 행 수")
-    fac(f, xs[3][0] + 18, cy + 144, "D", "⑤ 계산과 겹치기")
+    f = Fig("x06-gather-flow", 1320, 630)
+    title2(f, "④ 모아 오기 — 흩어진 행 2,048개를 하나씩 찾아서 칩으로 모음",
+           "고른 위치가 2,048개라서 ④-1 ~ ④-3도 2,048번씩 함 · 빨강 = 디바이스마다 차이가 나는 곳")
+    # 메모리
+    f.rect(40, 108, 1240, 174, MEMBAND, MEMBAND_E, 14, 1.5)
+    f.text(60, 140, "메모리 (HBM)", 17, weight=700, color=MEM)
+    f.text(64, 176, "고른 위치 2,048개", 15, weight=700, color=IDX)
+    f.text(64 + text_w("고른 위치 2,048개", 15) + 8, 176, "몇 번째 토큰인지만 있음", 13, color=MUTED)
+    for i, v in enumerate(("165", "1,203", "7,450", "90,117")):
+        x = 64 + i * 70
+        f.rect(x, 190, 62, 30, IDX_L, IDX, 6, 1.4)
+        f.text(x + 31, 210, v, 13.5, "middle", 700)
+    f.text(356, 212, "…", 17, "middle", 700, IDX)
+    f.line(64, 232, 372, 232, IDX, 1.6)
+    for x in (64, 372):
+        f.line(x, 226, x, 232, IDX, 1.6)
+    f.text(470, 176, "KV cache", 15, weight=700, color=MEM)
+    f.text(470 + text_w("KV cache", 15) + 8, 176, "진한 줄 = 고른 행", 13, color=MUTED)
+    hot = {0: (2,), 1: (0, 4), 2: (5,), 3: (1, 3), 4: (5,), 5: (2, 4), 6: (5,), 7: (0, 3), 8: (4,), 9: (1,)}
+    for p in range(10):
+        x = 470 + p * 77
+        for r in range(6):
+            f.rect(x, 190 + r * 11, 68, 7, MEM if r in hot[p] else "#c9dcf5", rx=2)
+    f.line(470, 258, 538, 258, MUTED, 1.2)
+    for x in (470, 538):
+        f.line(x, 254, x, 258, MUTED, 1.2)
+    f.text(504, 274, "페이지", 12, "middle", 400, MUTED)
+    # 칩
+    f.rect(40, 318, 1240, 284, BOX, BOX_E, 14, 1.5)
+    f.text(60, 350, "칩", 17, weight=700)
+    # 메모리 → 칩: 위치는 1개씩, 흩어진 행은 1개씩 버퍼로
+    arrow(f, 218, 234, 218, 374, IDX, 2.4)
+    f.text(230, 304, "위치를 1개씩 꺼냄", 13, "start", 700, IDX)
+    for p, r in ((1, 4), (2, 5), (3, 3), (4, 5), (5, 4), (6, 5), (7, 3), (8, 4)):
+        f.line(470 + p * 77 + 34, 190 + r * 11 + 3.5, 936, 344, MEM, 1.3)
+    arrow(f, 936, 344, 936, 372, MEM, 2.4)
+    f.text(700, 304, "흩어진 행을 1개씩 가져옴", 13, "end", 700, MEM)
+    sy, sh, sw = 384, 116, 216
+    steps = ((84, "④-1 위치 → 행 번호", "페이지 표를 찾아봄", [("스칼라", "sca")]),
+             (342, "④-2 행 번호 → 주소", "곱셈과 덧셈으로 계산", [("스칼라", "sca")]),
+             (600, "④-3 복사 명령", "주소 1개에 명령 1개", [("스칼라", "sca"), ("복사 장치", "dma")]))
+    for i, (x, head, sub, ps) in enumerate(steps):
+        for k in (2, 1):
+            f.rect(x + 6 * k, sy + 6 * k, sw, sh, WHITE, GRAY_M, 12, 1.2)
+        f.rect(x, sy, sw, sh, WHITE, INK, 12, 1.6)
+        f.text(x + 16, sy + 32, head, 16, weight=700)
+        f.text(x + 16, sy + 57, sub, 13.5, color=MUTED)
+        pills(f, x + 16, sy + 96, [(t, k, False) for t, k in ps], 13.5)
+        badge(f, x + sw + 8, sy + 6, "× 2,048", INK, INK, WHITE, "end", 13)
+        if i:
+            arrow(f, x - 27, sy + sh / 2, x - 3, sy + sh / 2, INK, 1.8)
+    arrow(f, 831, sy + sh / 2, 868, sy + sh / 2, INK, 1.8)
+    # 칩 버퍼: 흩어진 행이 모이는 곳
+    f.rect(872, 376, 128, 152, WHITE, INK, 10, 1.6)
+    f.text(936, 400, "칩 버퍼", 14, "middle", 700)
+    for k in range(6):
+        on = k < 4
+        f.rect(886, 414 + k * 17, 100, 11, MEM if on else WHITE, MEM if on else GRAY_M, 2, 1.1)
+    arrow(f, 1004, sy + sh / 2, 1036, sy + sh / 2, INK, 1.8)
+    f.rect(1040, sy, 216, sh, WHITE, INK, 12, 1.6)
+    f.text(1056, sy + 32, "④-4 형식 변환", 16, weight=700)
+    f.text(1056, sy + 57, "⑤ 계산으로 넘김", 13.5, color=MUTED)
+    pills(f, 1056, sy + 96, [("벡터", "vec", False)], 13.5)
+    fac(f, 84, 576, "A", "④-1 ~ ④-3을 몇 곳에서 나눠 하는지")
+    fac(f, 600, 576, "B", "명령 1개가 옮기는 행 수")
+    fac(f, 1010, 344, "C", "최소 읽기 단위")
+    fac(f, 1040, 576, "D", "⑤ 계산과 겹치는지")
     save(f)
 
 
@@ -437,39 +484,8 @@ def res_box(f, x, y, w, r):
     f.text(x + 16, y + 60, t2, 13.5, color=INK)
 
 
-# ---------------------------------------------------------------- x18 ⑤ 나눠 맡기 (메모리 ↔ 칩)
-MY, MB, CY = 108, 232, 306     # 메모리 띠 위 · 아래 · 칩 띠 위
+# ---------------------------------------------------------------- x18 ⑤ 나눠 맡기 · 합치기
 PALE = ("#fbe3d6", "#f2b8a0")  # 버리는 점수 칸
-
-
-def sfig(name, ttl, sub, mem, ch, extra=0):
-    """위 = 메모리 띠 · 아래 = 칩 띠 (높이 ch) · extra = 그 아래 '대응' 판 높이."""
-    h = CY + ch + 26 + (extra + 24 if extra else 0)
-    f = Fig(name, 1320, h)
-    title2(f, ttl, sub)
-    f.rect(40, MY, 1240, MB - MY, MEMBAND, MEMBAND_E, 14, 1.5)
-    f.text(60, MY + 30, mem, 16, weight=700, color=MEM)
-    f.rect(40, CY, 1240, ch, BOX, BOX_E, 14, 1.5)
-    f.text(60, CY + 30, "칩", 16, weight=700)
-    return f
-
-
-def num(f, x, y, n):
-    """차례 표지 = 흰 동그라미 숫자 (검은 단계 번호와 구분함)."""
-    f.rect(x - 12, y - 12, 24, 24, WHITE, INK, 12, 1.6)
-    f.text(x, y + 5, str(n), 13.5, "middle", 700, INK)
-
-
-def note(f, x, y, n, s, color=INK, size=14):
-    """차례 표지 + 짧은 글. (x, y) = 동그라미 가운데."""
-    num(f, x, y, n)
-    f.text(x + 20, y + 5, s, size, "start", 700, color)
-
-
-def mcells(f, x, label, cols, color, fn=None, a=.9, lc=None):
-    """메모리 띠 안 데이터 (2줄 칸)."""
-    f.text(x, 166, label, 14.5, weight=700, color=lc or color)
-    cells(f, x, 178, 2, cols, color, cs=12, a=a, fn=fn)
 
 
 def bars_k(f, x, base, hs, colors, bw=24, gap=6):
@@ -479,51 +495,48 @@ def bars_k(f, x, base, hs, colors, bw=24, gap=6):
     f.line(x - 6, base, x + len(hs) * (bw + gap), base, INK, 1.4)
 
 
-def stack_cmd(f, x, y, n=3, s="명령"):
-    """겹친 명령 카드. (x, y) = 맨 앞 카드 왼쪽 위."""
-    for k in range(n):
-        o = (n - 1 - k) * 5
-        f.rect(x + o, y - o, 52, 32, WHITE, INK, 5, 1.4)
-    f.text(x + 26, y + 21, s, 14, "middle", 700)
-
-
 def x18_attn_gpu():
-    f = sfig("x18-attn-gpu", "⑤ B 나눠 맡기 · 합치기 — GPU는 요청 1개를 SM 32개가 나눠 계산하고 합침",
-             "요청 1개 · 타일 32개 · 숫자 = 차례 · 초록 = 손해 없음 · 노랑 = 느림",
-             "메모리 (HBM 192 GB · 8 TB/s)", 380)
-    mcells(f, 420, "부분 출력 32개 (FP32)", 20, CMP, a=.55)
-    mcells(f, 1000, "출력 128 KB", 12, CMP)
-    f.rect(70, 370, 400, 150, WHITE, INK, 12, 1.6)
-    f.text(86, 396, "SM 1개 = 타일 1개", 15.5, weight=700)
-    f.text(90, 430, "타일 (④)", 13, weight=700, color=MEM)
-    cells(f, 90, 440, 3, 5, MEM, cs=10, a=.9)
-    x = 150
-    for k, (s, kk) in enumerate((("QKᵀ", "mat"), ("softmax", "vec"), ("PV", "mat"))):
-        arrow(f, x + 4, 456, x + 26, 456, INK, 1.8)
-        x += 32
-        x += unit(f, x, 462, s, kk, "start", 15)
-    num(f, 400, 404, 1)
-    f.text(90, 506, "같은 SM 안에서 바로 넘어감", 13.5, weight=700, color=GOOD)
-    f.rect(500, 370, 360, 150, WHITE, INK, 12, 1.6)
-    f.text(516, 396, "SM 32개 — 동시에", 15.5, weight=700)
-    for r in range(4):
-        for c in range(8):
-            f.rect(516 + c * 41, 410 + r * 26, 33, 20, WHITE, INK, 4, 1.2)
-    arrow(f, 560, 366, 560, MB + 4, CMP, 2.4)
-    note(f, 584, 280, 2, "부분 출력 쓰기", CMP)
-    num(f, 890, 446, 3)
-    badge(f, 876, 486, "기다림", WARN_L, WARN, WARN, size=14)
-    f.rect(960, 370, 300, 150, WHITE, INK, 12, 1.6)
-    f.text(976, 396, "합치기 커널", 15.5, weight=700)
-    unit(f, 976, 452, "32개 → 1개", "vec", "start", 14)
-    f.text(976, 492, "SM 몇 개가 짧게 돎", 13.5, color=MUTED)
-    route(f, [(640, MB + 4), (640, 252), (1000, 252), (1000, 366)], CMP, 2.2)
-    note(f, 760, 280, 4, "다시 읽기", CMP)
-    arrow(f, 1120, 366, 1120, MB + 4, CMP, 2.4)
-    note(f, 1144, 280, 5, "출력 쓰기", CMP)
-    f.text(70, 546, "head 128개는 64개씩 나눠 커널을 2번 실행함 (B200)", 13.5, color=MUTED)
-    res_box(f, 70, 572, 560, (GOOD_L, GOOD, "QKᵀ → softmax → PV가 SM 안에서 이어짐", "행렬 · 벡터 유닛이 같은 SM에 있음"))
-    res_box(f, 650, 572, 610, (WARN_L, WARN, "SM 32개만 일하고, 합치기가 1번 더", "나머지 SM 116개는 쉼 · 요청이 많으면 합칠 일 없음"))
+    f = Fig("x18-attn-gpu", 1320, 612)
+    title2(f, "⑤ B. 요청이 적을 때 — 요청 1개를 SM 여러 개가 나눠 계산하고, 마지막에 합침",
+           "GPU B200 · 요청 1개 = 타일 32개 (고른 행 2,048개 ÷ 64) · 가로 = 시간")
+    tx, tw = 380, 22
+    # 1) 나누지 않으면
+    y = 108
+    f.rect(40, y, 1240, 136, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y + 40, "나누지 않으면", 19, weight=700)
+    f.text(64, y + 66, "SM 1개가 타일 32개를 차례로", 14, color=MUTED)
+    f.text(tx - 12, y + 41, "SM 1", 12.5, "end", 700)
+    for t in range(32):
+        f.rect(tx + t * tw + 1, y + 24, tw - 2, 26, GRAY_L, GRAY_M, 4, 1.1)
+    f.text(tx - 12, y + 81, "나머지 147개", 12.5, "end", 700, MUTED)
+    f.rect(tx, y + 62, 32 * tw, 28, WHITE, GRAY_M, 5, 1.2, "6 5")
+    f.text(tx + 16 * tw, y + 81, "쉼", 13, "middle", 700, MUTED)
+    span(f, tx, tx + 32 * tw, y + 112, "타일 32개만큼 걸림", BAD)
+    # 2) 나누면 (FlashMLA)
+    y = 258
+    f.rect(40, y, 1240, 254, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y + 40, "나누면 (FlashMLA)", 19, weight=700)
+    f.text(64, y + 66, "SM 32개가 타일을 1개씩 계산", 14, color=MUTED)
+    f.text(64, y + 88, "끝에 부분 결과 32개를 합침", 14, color=MUTED)
+    for k, i in enumerate(list(range(5)) + [31]):
+        ly = y + 20 + k * 26 + (16 if i == 31 else 0)
+        f.text(tx - 12, ly + 17, f"SM {i + 1}", 12.5, "end", 700)
+        f.rect(tx + 1, ly, tw - 2, 22, GRAY_L, GRAY_M, 4, 1.1)
+    f.text(tx - 34, y + 20 + 5 * 26 + 10, "⋮", 15, "middle", 700, MUTED)
+    top, bot = y + 20, y + 20 + 5 * 26 + 16 + 22
+    cx = tx + tw + 8
+    f.rect(cx, top, 66, bot - top, IDX_L, IDX, 6, 1.4)
+    f.text(cx + 33, (top + bot) / 2 + 5, "합치기", 13.5, "middle", 700, IDX)
+    f.text(tx - 12, bot + 34, "SM 33 ~ 148", 12.5, "end", 700, MUTED)
+    f.rect(tx, bot + 16, cx + 66 - tx, 28, WHITE, GRAY_M, 5, 1.2, "6 5")
+    f.text(tx + (cx + 66 - tx) / 2, bot + 35, "쉼", 13, "middle", 700, MUTED)
+    span(f, tx, cx + 66, bot + 64, "타일 1개 + 합치기만큼 걸림", GOOD)
+    res_box(f, 900, y + 64, 360, (GOOD_L, GOOD, "놀던 SM을 써서 빨리 끝남", "대신 부분 결과를 쓰고 다시 읽는 합치기가 붙음"))
+    # 3) 요청이 많으면
+    y = 526
+    f.rect(40, y, 1240, 66, BOX, BOX_E, 14, 1.3)
+    f.text(64, y + 41, "요청이 SM 수(148)보다 많으면", 16, weight=700)
+    f.text(330, y + 41, "SM마다 요청 1개를 맡음. 나눌 일도, 합칠 일도 없음", 15, color=INK)
     save(f)
 
 
@@ -534,124 +547,140 @@ def fpanel(f, px, py, h, name, sub):
     f.text(px + 34 + text_w(name, 20) * 1.15, py + 36, sub, 14.5, color=MUTED)
 
 
-def kv_band(f, px, py, label="메모리 (HBM)"):
-    """패널 위 메모리 띠 (py+52 ~ py+106) + 흩어진 KV 행 (페이지 6개 × 4행 · 고른 행 = 진한 파랑)."""
-    hot = {0: 1, 1: 3, 2: 0, 3: 2, 4: 1, 5: 3}
-    f.rect(px + 20, py + 52, PW - 40, 54, MEMBAND, MEMBAND_E, 10, 1.4)
-    f.text(px + 34, py + 85, label, 15, weight=700, color=MEM)
-    x0 = px + 34 + text_w(label, 15) + 16
-    pw = (px + PW - 34 - x0) / 6
-    for p in range(6):
-        for r in range(4):
-            f.rect(x0 + p * pw, py + 64 + r * 8, pw - 7, 5, MEM if hot[p] == r else "#c9dcf5", rx=1.5)
+def chunk(f, x, y, n, w=25):
+    """고른 위치 64개 묶음 (번호 n)."""
+    f.rect(x + 1, y, w - 2, 20, "#bfead9" if n % 2 else IDX_L, IDX, 3, 1.1)
+    f.text(x + w / 2, y + 14.5, str(n), 10.5, "middle", 700, INK)
 
 
-def issue_row(f, px, py, who):
-    """코어 1개 안: [명령을 내는 곳 (빨간 테두리)] → [명령 카드] → [복사 장치]. 반환 = 명령 카드 가운데 x."""
-    ps = pills(f, px + 52, py + 232, [(who, "sca", True)], 13.5)
-    xa = ps[0][0] + ps[0][1] + 9
-    arrow(f, xa, py + 228, xa + 22, py + 228, INK, 1.8)
-    stack_cmd(f, xa + 26, py + 212)
-    xb = xa + 26 + 66
-    arrow(f, xb, py + 228, xb + 20, py + 228, INK, 1.8)
-    w = dma(f, xb + 24, py + 234, "복사 장치", 13.5)
-    cx = xb + 24 + w / 2
-    arrow(f, cx, py + 108, cx, py + 214, MEM, 2.2)
-    return xa + 52
+def span(f, x1, x2, y, s, color):
+    """가로 구간 표시 (끝 눈금) + 오른쪽 글자."""
+    f.line(x1, y, x2, y, color, 1.8)
+    f.line(x1, y - 6, x1, y + 6, color, 1.8)
+    f.line(x2, y - 6, x2, y + 6, color, 1.8)
+    f.text(x2 + 12, y + 5, s, 14, "start", 700, color)
 
 
 def x20_gather_a():
-    f = Fig("x20-gather-a", 1320, 530)
-    title2(f, "④ A 명령을 내는 곳 — GPU는 SM 32곳이 나눠 내고, 다른 디바이스는 1곳이 차례로 냄",
-           "요청 1개 · 고른 행 2,048개 · 빨간 테두리 = 코어마다 1곳뿐인 명령을 내는 곳")
-    X, py, ph = [40, 462, 884], 112, 396
-    heads = [("GPU", "B200 · 요청 1개면 SM 32개가 일함"), ("TPU · Ascend", "코어 1개를 그림"),
-             ("Trainium2", "NeuronCore 1개를 그림")]
-    for px, (n, sub) in zip(X, heads):
-        fpanel(f, px, py, ph, n, sub)
-        kv_band(f, px, py)
-        f.rect(px + 20, py + 130, PW - 40, 196, BOX, BOX_E, 12, 1.4)
-        f.text(px + 34, py + 154, "칩", 14.5, weight=700)
-    # GPU — SM 4개 (32개 중)
-    px = X[0]
-    for k in range(4):
-        x0 = px + 33 + k * 84
-        f.rect(x0, py + 168, 78, 118, WHITE, INK, 10, 1.5)
-        f.text(x0 + 10, py + 188, "SM", 13.5, weight=700)
-        w = dma(f, x0 + 17, py + 218, "복사", 12)
-        arrow(f, x0 + 17 + w / 2, py + 108, x0 + 17 + w / 2, py + 199, MEM, 2.2)
-        for r in range(2):
-            for j in range(8):
-                f.rect(x0 + 11 + j * 7.5, py + 232 + r * 15, 4, 10, GRAY_M, rx=1)
-        f.text(x0 + 39, py + 277, "스레드 32개", 12, "middle", 400, MUTED)
-    f.text(px + PW / 2, py + 310, "SM마다 64행 · 스레드 1개당 2행", 13.5, "middle", 400, MUTED)
-    badge(f, px + PW / 2, py + 366, "32곳이 동시에 냄 → 금방 끝남", GOOD_L, GOOD, GOOD, "middle", 15)
-    # TPU · Ascend — 스칼라 1개가 2,048번
-    px = X[1]
-    f.rect(px + 33, py + 168, 330, 118, WHITE, INK, 10, 1.5)
-    f.text(px + 47, py + 191, "코어 1개", 13.5, weight=700)
-    cmd = issue_row(f, px, py, "스칼라 1개")
-    f.text(cmd, py + 272, "× 2,048 · 차례로", 14, "middle", 700, BAD)
-    f.text(px + PW / 2, py + 310, "TPU는 TensorCore마다, Ascend는 코어마다 1개", 13.5, "middle", 400, MUTED)
-    badge(f, px + PW / 2, py + 366, "1곳이 2,048번 → TPU 약 100 µs", BAD_L, BAD, BAD, "middle", 15)
-    # Trainium2 — GpSimd가 명령을 만들고, ③ top-k와 나눠 씀
-    px = X[2]
-    f.rect(px + 33, py + 168, 330, 118, WHITE, INK, 10, 1.5)
-    f.text(px + 47, py + 191, "NeuronCore 1개", 13.5, weight=700)
-    issue_row(f, px, py, "GpSimd")
-    badge(f, px + 52, py + 272, "③ top-k도 같은 코어", BAD_L, BAD, BAD, "start", 13)
-    f.text(px + PW / 2, py + 310, "흩어 읽기 명령은 GpSimd만 만듦", 13.5, "middle", 400, MUTED)
-    badge(f, px + PW / 2, py + 366, "③ top-k와 같은 코어를 나눠 씀", BAD_L, BAD, BAD, "middle", 15)
+    f = Fig("x20-gather-a", 1320, 572)
+    title2(f, "④ A. 명령을 내는 곳 — 나눠서 동시에 하면 금방 끝남",
+           "고른 위치 2,048개마다 행 번호 → 주소 → 복사 명령 (④-1 ~ ④-3)을 함 · 가로 = 시간")
+    tx, cw = 360, 25
+    f.text(64, 132, "고른 위치 2,048개", 15, weight=700, color=IDX)
+    f.text(64, 152, "64개씩 32묶음 (숫자 = 묶음)", 13, color=MUTED)
+    for i in range(32):
+        chunk(f, tx + i * cw, 120, i + 1)
+    # GPU — 32곳이 1묶음씩 동시에
+    y0 = 172
+    f.rect(40, y0, 1240, 214, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y0 + 40, "GPU B200", 19, weight=700)
+    f.text(64, y0 + 66, "SM 32개가 1묶음씩 맡음", 14, color=MUTED)
+    f.text(64, y0 + 90, "SM 안에서는 스레드 32개가 나눔", 13, color=MUTED)
+    for k, i in enumerate(list(range(6)) + [31]):
+        ly = y0 + 18 + k * 24 + (14 if i == 31 else 0)
+        f.text(tx - 10, ly + 15, f"SM {i + 1}", 12.5, "end", 700)
+        f.rect(tx, ly, 800, 20, BOX, "none", 3, 0)
+        chunk(f, tx, ly, i + 1)
+    f.text(tx - 30, y0 + 18 + 6 * 24 + 8, "⋮", 15, "middle", 700, MUTED)
+    f.line(tx + cw + 3, y0 + 10, tx + cw + 3, y0 + 204, GOOD, 2, "5 4")
+    badge(f, tx + 90, y0 + 112, "32곳이 동시에 하니까, 1묶음 시간이면 끝남", GOOD_L, GOOD, GOOD, "start", 15)
+    # TPU · Ascend · Trainium2 — 1곳이 32묶음을 차례로
+    y1 = 402
+    f.rect(40, y1, 1240, 150, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y1 + 40, "TPU · Ascend · Trainium2", 19, weight=700)
+    f.text(64, y1 + 66, "코어마다 1곳이 차례로 함", 14, color=MUTED)
+    for i in range(32):
+        chunk(f, tx + i * cw, y1 + 22, i + 1)
+    f.line(tx + 800 + 3, y1 + 10, tx + 800 + 3, y1 + 140, BAD, 2, "5 4")
+    f.rect(tx, y1 + 58, 3.2, 20, MEM, rx=1)
+    f.text(tx + 12, y1 + 73, "같은 양의 데이터를 옮기는 시간은 약 0.4 µs (TPU)", 13, "start", 700, MEM)
+    badge(f, tx, y1 + 122, "1곳이 2,048번 차례로 → 약 50 ns × 2,048 = 약 100 µs (TPU)", BAD_L, BAD, BAD, "start", 15)
     save(f)
 
 
+def mem_pages(f, y, hot):
+    """메모리 띠 (x 330 ~ 880) + 페이지 6개 (5행씩). hot = {페이지: 행 또는 'all'}. 반환 = 고른 곳 가운데 좌표."""
+    f.rect(330, y, 550, 64, MEMBAND, MEMBAND_E, 10, 1.4)
+    f.text(344, y + 37, "메모리", 13, weight=700, color=MEM)
+    out = []
+    for p in range(6):
+        x = 400 + p * 78
+        h_ = hot.get(p)
+        for r in range(5):
+            on = h_ == "all" or h_ == r
+            f.rect(x, y + 8 + r * 10, 66, 6, MEM if on else "#c9dcf5", rx=1.5)
+            if on and h_ != "all":
+                out.append((x + 33, y + 11 + r * 10))
+        if h_ == "all":
+            f.rect(x - 3, y + 5, 72, 52, "none", INK, 4, 2)
+            out.append((x + 33, y + 57))
+    return out
+
+
+def tag(f, x, y, n):
+    """작은 번호 동그라미 (명령 카드의 행 ↔ 메모리의 행)."""
+    f.rect(x - 8, y - 8, 16, 16, MEM, MEM, 8, 1)
+    f.text(x, y + 4, str(n), 10.5, "middle", 700, WHITE)
+
+
 def x21_gather_b():
-    f = Fig("x21-gather-b", 1320, 530)
-    title2(f, "④ B 명령 1개가 옮기는 행 수 — GPU는 4행씩, TPU · Ascend는 1행씩 옮김",
-           "고른 행 2,048개 · 줄무늬 = KV cache (페이지 6개) · 진한 파랑 = 명령 1개가 옮기는 행 · 초록 = 손해 없음 · 빨강 = 손해")
-    rows = [("GPU B200", "SM 안 복사 장치 (TMA)", {0: 1, 2: 3, 3: 0, 5: 2},
-             (GOOD_L, GOOD, "명령 1개 = 4행", "데이터를 기다리지 않고 다음 명령을 냄")),
-            ("TPU · Ascend", "스칼라 코어 (유닛)", {2: 3},
-             (BAD_L, BAD, "명령 1개 = 1행", "2,048행 = 명령 2,048개 · TPU 1개 약 50 ns")),
-            ("대응 — 페이지 단위로 고름", "TPU (sglang-jax)", {2: "all"},
-             (GOOD_L, GOOD, "명령 1개 = 64행 (페이지 1개)", "같은 2,048토큰 = 명령 32개"))]
-    kx, pw = 500, 58
-    for k, (name, sub, hot, res) in enumerate(rows):
-        y = 112 + k * 138
-        f.rect(40, y, 1240, 122, WHITE if k < 2 else BOX, BOX_E, 14, 1.3)
-        f.text(64, y + 54, name, 19, weight=700)
-        f.text(64, y + 80, sub, 14, color=MUTED)
-        cy = y + 62
-        f.rect(356, cy - 18, 84, 36, WHITE, INK, 6, 1.6)
-        f.text(398, cy + 6, "명령 1개", 14.5, "middle", 700)
-        ky, bus = y + 38, y + 24
-        far = kx + max(hot) * pw - 5
-        f.line(440, cy, 462, cy, MEM, 1.8)
-        f.line(462, cy, 462, bus, MEM, 1.8)
-        f.line(462, bus, far, bus, MEM, 1.8)
-        for p in range(6):
-            h_ = hot.get(p)
-            for r in range(5):
-                on = h_ == "all" or h_ == r
-                f.rect(kx + p * pw, ky + r * 13, pw - 10, 7, MEM if on else "#c9dcf5", rx=2)
-            if h_ is None:
-                continue
-            gx = kx + p * pw - 5
-            if h_ == "all":
-                f.line(gx, bus, gx, ky + 4 * 13 + 7, MEM, 2.6)
+    f = Fig("x21-gather-b", 1320, 760)
+    title2(f, "④ B. 명령 1개가 옮기는 행 수 — 여러 행을 한 번에 옮기면 명령이 줄어듦",
+           "고른 행을 칩 버퍼로 옮기는 명령 · 줄무늬 = 메모리의 KV cache (페이지 6개) · 진한 파랑 = 이번 명령이 옮기는 행")
+    panels = [
+        (108, 236, WHITE, "GPU B200", "SM 안 복사 장치 (TMA)", "명령 1개 = 4행", "값 부분 64행 = 명령 16개", GOOD,
+         {0: 1, 2: 3, 3: 0, 5: 2}, ["행 58,085", "행 1,203", "행 90,117", "행 7,450"], "스레드 1개가 씀", 8, 4,
+         (GOOD_L, GOOD, "명령 1개로 흩어진 4행을 모아 옴", "명령을 낸 스레드는 기다리지 않고 다음 명령을 씀")),
+        (358, 190, WHITE, "TPU · Ascend", "스칼라 코어가 명령을 냄", "명령 1개 = 1행", "2,048행 = 명령 2,048개", BAD,
+         {2: 3}, ["행 58,085"], "스칼라 코어가 씀", 4, 1,
+         (BAD_L, BAD, "명령 1개로 1행만 옮김", "TPU는 명령 1개에 약 50 ns → 2,048개면 약 100 µs")),
+        (562, 180, BOX, "대응: 페이지째로 고름", "TPU용 sglang-jax", "명령 1개 = 64행", "2,048토큰 = 명령 32개", GOOD,
+         {2: "all"}, ["페이지 907 전체"], "스칼라 코어가 씀", 4, 4,
+         (GOOD_L, GOOD, "고르는 단위를 페이지(64토큰)로 바꿈", "고른 64행이 원래 이어져 있어서 한 번에 옮김")),
+    ]
+    for (y, h, fill, name, sub, rule, count, col, hot, rows, who, nslot, nfill, res) in panels:
+        f.rect(40, y, 1240, h, fill, BOX_E, 14, 1.3)
+        f.text(64, y + 40, name, 19, weight=700)
+        f.text(64, y + 66, sub, 14, color=MUTED)
+        f.text(64, y + 102, rule, 16, weight=700, color=col)
+        f.text(64, y + 128, count, 14)
+        pts = mem_pages(f, y + 14, hot)
+        ch = 34 + 20 * len(rows)
+        cy0 = y + 104
+        f.text(330, y + 96, who, 12.5, color=MUTED)
+        f.rect(330, cy0, 170, ch, WHITE, INK, 8, 1.6)
+        f.text(342, cy0 + 22, "명령 1개", 14.5, weight=700)
+        for i, s in enumerate(rows):
+            if len(pts) > 1:
+                tag(f, 350, cy0 + 40 + i * 20, i + 1)
+                f.text(364, cy0 + 45 + i * 20, s, 13.5, weight=700)
             else:
-                f.line(gx, bus, gx, ky + h_ * 13 + 3.5, MEM, 1.8)
-                f.line(gx, ky + h_ * 13 + 3.5, gx + 5, ky + h_ * 13 + 3.5, MEM, 1.8)
-        if k == 2:
-            f.text(kx, y + 116, "고른 페이지 = 이어진 64행", 13, color=MUTED)
-        res_box(f, 880, y + 20, 380, res)
+                f.text(342, cy0 + 45 + i * 20, s, 13.5, weight=700)
+        my = cy0 + ch / 2
+        arrow(f, 502, my, 536, my, INK, 1.8)
+        lab = "복사 장치 (TMA)" if len(pts) > 1 else "복사 장치"
+        w = dma(f, 540, my + 6, lab, 13.5)
+        px = 540 + w / 2
+        for i, (x, yy) in enumerate(pts):
+            f.line(x, yy, px, my - 14, MEM, 1.6)
+            if len(pts) > 1:
+                tag(f, x, yy - 1, i + 1)
+        arrow(f, 540 + w + 4, my, 716, my, MEM, 2.2)
+        bh = 30 + nslot * 11
+        f.rect(720, my - bh / 2, 160, bh, WHITE, INK, 8, 1.6)
+        f.text(732, my - bh / 2 + 20, "칩 버퍼", 13.5, weight=700)
+        for k in range(nslot):
+            on = k < nfill or nfill == nslot
+            f.rect(732, my - bh / 2 + 28 + k * 11, 136, 7, MEM if on else WHITE, MEM if on else GRAY_M, 2, 1)
+        res_box(f, 900, y + 30, 360, res)
+    f.text(900, 562 + 140, "대신 덜 중요한 토큰도 페이지째로 같이 읽음", 13, color=MUTED)
     save(f)
 
 
 def x22_gather_c():
     f = Fig("x22-gather-c", 1320, 672)
-    title2(f, "④ C 최소 읽기 단위 — 행(656 B)보다 작으면 필요한 만큼만 읽음",
-           "656 B 행 1개를 읽을 때 · 가로 = 바이트 (비례) · 진한 파랑 = 필요한 656 B · 회색 칸 = 최소 읽기 단위")
+    title2(f, "④ C. 최소 읽기 단위 — 행(656 B)보다 작으면 필요한 만큼만 읽음",
+           "행 1개(656 B)를 읽을 때 실제로 읽는 양 · 가로 = 바이트 · 진한 파랑 = 필요한 656 B · 회색 칸 = 한 번에 읽는 최소 크기")
     x0, k_ = 380, 860 / 4096
     for kb in range(5):
         x = x0 + kb * 1024 * k_
@@ -693,55 +722,61 @@ def lane(f, x, y, w, fill, stroke, s=None, col=INK):
 
 
 def x23_gather_d():
-    f = Fig("x23-gather-d", 1320, 640)
-    title2(f, "④ D 계산과 겹치기 — ④가 ⑤ 계산 뒤에 숨으면 드러나지 않음",
-           "요청 1개 · 가로 = 시간 (길이는 개념) · 초록 = 숨음 · 빨강 = 드러남")
-    tx = 420
-    # 1) GPU — 버퍼 2개로 읽기 · 변환 · 계산이 겹침
-    y = 112
-    f.rect(40, y, 1240, 168, WHITE, BOX_E, 14, 1.3)
-    f.text(64, y + 48, "GPU B200", 19, weight=700)
-    f.text(64, y + 74, "버퍼 2개 · 타일 32개", 14, color=MUTED)
-    for r, (lab, fill, st) in enumerate((("④ 읽기", MEM_L, MEM), ("④ 변환", WHITE, INK), ("⑤ 계산", GRAY_L, GRAY_M))):
-        yy = y + 24 + r * 40
-        f.text(tx - 16, yy + 18, lab, 14, "end", 700)
-        for t in range(6):
-            lane(f, tx + (t + r) * 52, yy, 46, fill, st, str(t + 1))
-    hx = tx + 2 * 52 - 4
-    f.rect(hx, y + 18, 54, 118, "none", GOOD, 6, 1.8, "5 4")
-    f.text(hx + 27, y + 156, "같은 시간", 13, "middle", 700, GOOD)
-    res_box(f, 880, y + 43, 380, (GOOD_L, GOOD, "④가 ⑤ 뒤에 숨음", "다음 타일을 읽는 동안 지금 타일을 계산함"))
-    # 2) TPU — 명령 내기가 ⑤보다 훨씬 길어서 드러남
-    y = 300
-    f.rect(40, y, 1240, 150, WHITE, BOX_E, 14, 1.3)
-    f.text(64, y + 48, "TPU", 19, weight=700)
-    f.text(64, y + 74, "행마다 명령 · 추정", 14, color=MUTED)
-    bw = 320
-    f.text(tx - 16, y + 42, "④ 명령 내기", 14, "end", 700)
-    f.rect(tx, y + 24, bw, 26, BAD, BAD, 5, 1)
-    f.text(tx + bw - 12, y + 42, "약 100 µs", 13.5, "end", 700, WHITE)
-    for r, (lab, col, s) in enumerate((("④ 데이터 이동", MEM, "합쳐 약 0.4 µs"), ("⑤ 계산", GRAY_M, "합쳐 약 0.25 µs"))):
-        yy = y + 64 + r * 40
-        f.text(tx - 16, yy + 18, lab, 14, "end", 700)
-        for t in range(8):
-            f.rect(tx + 18 + t * 40, yy, 3, 26, col, col, 1, 1)
-        f.text(tx + bw + 12, yy + 18, s, 13.5, "start", 700, col if col == MEM else INK)
-    res_box(f, 880, y + 34, 380, (BAD_L, BAD, "④가 ⑤보다 훨씬 김", "겹쳐도 그 차이가 그대로 드러남"))
-    # 3) HBM 밖 — 층 단위로 미리 읽어 왕복을 숨김
-    y = 470
-    f.rect(40, y, 1240, 150, WHITE, BOX_E, 14, 1.3)
-    f.text(64, y + 44, "HBM 밖 메모리", 19, weight=700)
-    f.text(64, y + 70, "MSA2 · 2층 앞을 미리 읽음", 14, color=MUTED)
-    f.text(64, y + 94, "읽기 왕복 1 ~ 32 µs", 14, color=MUTED)
-    for r, (lab, fill, st, layers, start) in enumerate(((("KV 읽기"), MEM_L, MEM, 5, 0), ("⑤ 계산", GRAY_L, GRAY_M, 3, 2))):
-        yy = y + 36 + r * 44
-        f.text(tx - 16, yy + 18, lab, 14, "end", 700)
+    f = Fig("x23-gather-d", 1320, 708)
+    title2(f, "④ D. ⑤ 계산과 겹치기 — 겹치면 둘 중 긴 쪽 시간만 걸림",
+           "④ = 다음 타일 읽어 오기 · ⑤ = 지금 타일 계산 · 가로 = 시간")
+    tx, aw, cw = 380, 56, 84
+    # 1) 숨는다는 뜻 — 겹치지 않으면 · 겹치면 (GPU)
+    y = 108
+    f.rect(40, y, 1240, 236, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y + 40, "숨는다는 뜻", 19, weight=700)
+    f.text(64, y + 66, "④가 ⑤보다 짧으면", 14, color=MUTED)
+    f.text(64, y + 88, "④ 시간이 전체 시간에", 14, color=MUTED)
+    f.text(64, y + 110, "더해지지 않음", 14, color=MUTED)
+    yy = y + 24
+    f.text(tx - 14, yy + 18, "겹치지 않으면", 14, "end", 700)
+    x = tx
+    for t in range(3):
+        lane(f, x, yy, aw, MEM_L, MEM, f"④ {t + 1}")
+        lane(f, x + aw, yy, cw, GRAY_L, GRAY_M, f"⑤ {t + 1}")
+        x += aw + cw
+    span(f, tx, x, yy + 44, "전체 = ④ + ⑤", BAD)
+    yy = y + 110
+    f.text(tx - 14, yy + 18, "겹치면 (GPU)", 14, "end", 700)
+    for t in range(3):
+        lane(f, tx + (0 if t == 0 else aw + (t - 1) * cw), yy, aw, MEM_L, MEM, f"④ {t + 1}")
+        lane(f, tx + aw + t * cw, yy + 32, cw, GRAY_L, GRAY_M, f"⑤ {t + 1}")
+    span(f, tx, tx + aw + 3 * cw, yy + 76, "전체 ≈ ⑤ 시간 (④는 숨음)", GOOD)
+    res_box(f, 900, y + 118, 360, (GOOD_L, GOOD, "GPU는 버퍼 2개로 겹침", "다음 타일을 읽는 동안 지금 타일을 계산함"))
+    # 2) TPU — ④가 훨씬 길어서 겹쳐도 드러남
+    y = 358
+    f.rect(40, y, 1240, 158, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y + 40, "TPU", 19, weight=700)
+    f.text(64, y + 66, "④가 ⑤보다 훨씬 길면", 14, color=MUTED)
+    f.text(64, y + 88, "겹쳐도 ④ 시간이 드러남", 14, color=MUTED)
+    bw = 560
+    f.text(tx - 14, y + 42, "④", 15, "end", 700)
+    lane(f, tx, y + 24, bw, BAD_L, BAD, "④ 명령 내기: 2,048번 × 약 50 ns = 약 100 µs", BAD)
+    f.text(tx - 14, y + 80, "⑤", 15, "end", 700)
+    for t in range(8):
+        f.rect(tx + 34 + t * 70, y + 62, 3, 26, GRAY_M, GRAY_M, 1, 1)
+    f.text(tx + bw + 14, y + 80, "⑤ 계산은 다 합쳐 약 0.25 µs", 14, "start", 700)
+    span(f, tx, tx + bw, y + 122, "전체 ≈ ④ 시간", BAD)
+    # 3) HBM 밖 — 2층 앞을 미리 읽어 왕복을 숨김
+    y = 530
+    f.rect(40, y, 1240, 158, WHITE, BOX_E, 14, 1.3)
+    f.text(64, y + 40, "HBM 밖 메모리", 19, weight=700)
+    f.text(64, y + 66, "읽기 1번 왕복 1 ~ 32 µs", 14, color=MUTED)
+    f.text(64, y + 88, "MSA2: 2층 앞을 미리 읽음", 14, color=MUTED)
+    for r, (lab, fill, st, layers, start) in enumerate((("KV 읽기", MEM_L, MEM, 5, 0), ("⑤ 계산", GRAY_L, GRAY_M, 3, 2))):
+        yy = y + 30 + r * 44
+        f.text(tx - 14, yy + 18, lab, 14, "end", 700)
         for i in range(layers):
-            lane(f, tx + (start + i) * 84, yy, 78, fill, st, f"층 {i + 1}")
-    hx = tx + 2 * 84 - 4
-    f.rect(hx, y + 28, 86, 86, "none", GOOD, 6, 1.8, "5 4")
-    f.text(hx + 43, y + 136, "층 3 읽기 + 층 1 계산", 13, "middle", 700, GOOD)
-    res_box(f, 880, y + 34, 380, (GOOD_L, GOOD, "왕복이 계산 뒤에 숨음", "HBM에 다 둔 경우의 99.3% 처리량 (MSA2)"))
+            lane(f, tx + (start + i) * 90, yy, 84, fill, st, f"층 {i + 1}")
+    hx = tx + 2 * 90 - 4
+    f.rect(hx, y + 22, 92, 92, "none", GOOD, 6, 1.8, "5 4")
+    f.text(hx + 46, y + 136, "층 3을 읽는 동안 층 1을 계산", 13.5, "middle", 700, GOOD)
+    res_box(f, 900, y + 38, 360, (GOOD_L, GOOD, "읽기 왕복이 계산 뒤에 숨음", "HBM에 다 둔 경우의 99.3% 처리량 (MSA2)"))
     save(f)
 
 

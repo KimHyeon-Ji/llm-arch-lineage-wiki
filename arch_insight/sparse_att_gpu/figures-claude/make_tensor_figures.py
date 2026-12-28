@@ -1,4 +1,4 @@
-"""sparse-attention-tensor-dataflow-claude.md 그림 (입문판 · 디바이스 공통) — t01 ~ t08.
+"""sparse-attention-tensor-dataflow-claude.md 그림 (입문판 · 디바이스 공통) — t01 ~ t08 · t05l ~ t08l.
 t06b (top-k 세기 예시)는 디바이스별 문서(sparse-attention-device-dataflow-claude.md) 3장 GPU에서 씀.
 
   python make_tensor_figures.py        → 이 폴더에 전부 (*.svg · *.png, PNG는 headless Chrome 2배)
@@ -7,9 +7,10 @@ t06b (top-k 세기 예시)는 디바이스별 문서(sparse-attention-device-dat
 글은 적게: 그림에는 텐서 이름 · 크기 · 일하는 유닛만 적고, 설명은 본문에 둠.
 틀 (t04 ~ t08 공통): 맨 위 단계 지도 (지금 단계 = 검정) · 위 띠 = 메모리 (칩 밖) · 아래 띠 = 칩
   · 띠 사이 화살표 = 메모리 읽기 · 쓰기 · 알약 = 일하는 유닛 (검정 = 행렬 · 흰색 = 벡터 · 회색 = 스칼라)
-  · 맨 아래 4칸 = 단계의 성격 (디바이스와 상관없이 정해지는 값)
-디바이스 · 구현마다 다른 것 (타일 · 페이지 크기, 코어에 나누는 방법, top-k 방법, 명령을 내는 곳)은 그리지 않음
-  → make_device_figures.py
+  · 빨간 동그라미 글자 (A · B · C · D) = 손해가 생길 수 있는 곳 · 맨 아래 4칸 = 단계의 성격 (디바이스와 상관없이 정해지는 값)
+손해 요소 그림 (t05l ~ t08l): 요소마다 한 줄 = 요소 이름 | 손해가 없는 경우 | 손해가 생기는 경우 (디바이스 이름 없이 원리만)
+  글자는 디바이스별 문서 3 ~ 5장의 A · B · C · D와 같음 (② 요소는 이 문서에서만 씀)
+디바이스마다 어느 경우에 해당하는지는 그리지 않음 → make_device_figures.py
 수치: DSA (DeepSeek-V3.2) · decode 1스텝 · 층 1개 · 요청 1개 · 문맥 128K (T = 131,072)
   KV 행 656 B (값 FP8 512 + scale 16 + RoPE BF16 128) · 색인 키 행 132 B (FP8 128 + scale 4)
   가중치 ① 85 MB · ⑥ 134 MB · ② 색인 키 17.3 MB · ③ 점수 0.5 MB · ④ KV 1.34 MB (2,048행)
@@ -127,6 +128,21 @@ def xfer(f, x, y1, y2, s, color, side="right", sw=3.0, size=16, ly=None):
     tx = x + 12 if side == "right" else x - 12
     ty = ly if ly is not None else (y1 + y2) / 2 + 6
     f.text(tx, ty, s, size, "start" if side == "right" else "end", 700, color)
+
+
+def fac(f, x, y, letter, s=None, size=15):
+    """손해 요소 표지: 빨간 동그라미 글자 (+ 빨간 굵은 설명). y = 글자 기준선."""
+    f.rect(x, y - 18, 24, 24, BAD, BAD, 12, 1)
+    f.text(x + 12, y - 1, letter, 14, "middle", 700, WHITE)
+    if s:
+        f.text(x + 32, y, s, size, "start", 700, BAD)
+
+
+def lane(f, x, y, w, fill, stroke, s=None, col=INK, h=26):
+    """시간 막대 1칸 (타일 1개 등)."""
+    f.rect(x, y, w, h, fill, stroke, 5, 1.3)
+    if s:
+        f.text(x + w / 2, y + h / 2 + 4.5, s, 12.5, "middle", 700, col)
 
 
 # ---------------------------------------------------------------- 단계 지도 · 띠
@@ -353,51 +369,69 @@ def t04_proj():
     route(f, [(500, cy + 186.5), (926, cy + 186.5), (926, gy + 96)], IDX, 2.6)
     f.text(723, my + 216, "KV 행 쓰기 656 B", 15, weight=700, color=MEM)
     f.text(938, my + 216, "색인 키 행 쓰기 132 B", 15, weight=700, color=IDX)
-    traits(f, [('메모리 → 칩 (읽기)', '가중치 85 MB · 이어서'), ('칩 → 메모리 (쓰기)', '새 행 788 B'), ('읽은 1 B당 계산', '약 2번 × 요청 수'), ('여러 곳에 나누면', '합칠 일 없음')])
+    traits(f, [('메모리 → 칩 (읽기)', '가중치 85 MB · 이어서'), ('칩 → 메모리 (쓰기)', '새 행 788 B'), ('읽은 1 B당 계산', '약 2번 × 요청 수'), ('여러 코어에 나누면', '합칠 일 없음')])
     save(f)
 
 
 # ---------------------------------------------------------------- t05 ② 색인 점수
 def t05_index():
     f, my, cy = frame("t05-index", "② 색인 점수 — 색인 키를 처음부터 끝까지 이어서 읽어, 토큰마다 점수 1개를 만듦",
-                      "DSA · 문맥 128K · 행 묶음마다 같은 계산을 반복함 (묶음 크기는 구현마다 다름)", 1, 168, 238)
-    ty = my + 74
-    f.text(80, ty - 14, "색인 키 — 전부 읽음 (17.3 MB)", 16, weight=700, color=IDX)
-    for t in range(16):
-        x = 80 + t * 36 + (14 if t >= 12 else 0)
-        hi = t == 5
-        f.rect(x, ty, 30, 56, IDX if hi else IDX_L, IDX, 4, 2 if hi else 1.1)
-    f.text(80 + 12 * 36 + 2, ty + 34, "…", 15, "middle", 700, MUTED)
-    f.text(275, ty + 78, "지금 읽는 묶음", 14.5, "middle", 700, IDX)
-    f.text(760, ty - 14, "점수 [T] — 토큰마다 1개", 16, weight=700, color=CMP)
+                      "DSA · 문맥 128K · 타일 = 한 번에 가져와 계산하는 행 묶음 (크기는 구현마다 다름) · 빨간 글자 = 손해가 생길 수 있는 곳",
+                      1, 196, 238, gap=120)
+    ty = my + 78
+    f.text(80, ty - 14, "색인 키 131,072행 (17.3 MB) — 타일로 나눠 처음부터 끝까지 읽음", 16, weight=700, color=IDX)
+    HT = 4                                   # 지금 읽는 타일 (가운데 x = 275 = 칩 안 색인 키 타일 가운데)
+    for t in range(14):
+        x = 80 + t * 44 + (16 if t >= 12 else 0)
+        hi = t == HT
+        f.rect(x, ty, 38, 50, IDX if hi else IDX_L, IDX, 4, 2 if hi else 1.1)
+        for i in range(1, 7):                # 타일 안의 행 경계
+            lx = x + 38 * i / 7
+            f.line(lx, ty + 7, lx, ty + 43, WHITE if hi else "#9fdcc3", 1)
+    f.text(80 + 12 * 44 + 2, ty + 30, "…", 15, "middle", 700, MUTED)
+    f.text(80, ty + 72, "토큰 0", 13, color=MUTED)
+    f.text(80 + 13 * 44 + 16 + 38, ty + 72, "토큰 131,071", 13, "end", 400, MUTED)
+    cx = 80 + HT * 44 + 19
+    for (x1, y1, x2, y2) in ((cx - 19, ty + 56, cx - 19, ty + 62), (cx - 19, ty + 62, cx + 19, ty + 62),
+                             (cx + 19, ty + 56, cx + 19, ty + 62)):
+        f.line(x1, y1, x2, y2, IDX, 1.6)
+    f.text(cx, ty + 84, "타일 1개 = 행 384개 (예)", 14.5, "middle", 700, IDX)
+    f.text(cx, ty + 104, "한 번에 가져와 계산하는 단위", 13.5, "middle", 400, MUTED)
+    f.text(760, ty - 14, "점수 131,072개 — 토큰마다 1개", 16, weight=700, color=CMP)
     cells(f, 760, ty + 20, 1, 30, CMP, cs=12, fn=lambda i, j: .95 if 12 <= j < 18 else .18)
-    # 칩
+    f.text(952, ty + 60, "이 타일의 점수", 13.5, weight=700, color=CMP)
+    # 칩 — 타일마다 같은 계산
+    f.text(92, cy + 30, "— 타일마다 반복함", 15, color=MUTED)
     top = cy + 66
     cells(f, 80, top, 8, 8, IDX, cs=13, a=.9)
     lab(f, 132, top + 134, "색인 q", "head 64개 · 칩에 계속 둠", IDX)
     f.text(204, top + 60, "×", 22, "middle", 700)
     cells(f, 223, top, 8, 8, IDX, cs=13, a=.42)
-    lab(f, 275, top + 134, "색인 키 묶음", "방금 읽음", IDX)
-    xfer(f, 275, ty + 86, top - 8, "이어서 읽기", IDX)
+    lab(f, 275, top + 134, "색인 키 타일", "행 384개 (예)", IDX)
+    gy = my + 196                            # 메모리 띠 아래
+    xfer(f, 275, ty + 112, top - 8, "타일 1개씩 이어서 읽기", IDX, ly=gy + 36)
+    fac(f, 287, gy + 70, "A", "나눠 읽는 코어 수")
+    fac(f, 287, gy + 102, "B", "다음 타일 읽기와 겹치기")
     f.text(363, top + 60, "=", 22, "middle", 700)
     unit(f, 363, top + 100, "행렬", "mat", "middle", 14)
     cells(f, 400, top, 8, 8, CMP, cs=13, fn=shade)
-    lab(f, 452, top + 134, "head별 점수", "head 64개 × 묶음의 토큰", CMP)
+    lab(f, 452, top + 134, "head별 점수", "head 64개 × 타일의 행", CMP)
     arrow(f, 512, top + 52, 548, top + 52, INK, 1.8)
     w = unit(f, 552, top + 58, "ReLU · 가중치 · head 합", "vec")
+    fac(f, 552, top + 16, "C", "행렬 ↔ 벡터 유닛의 위치")
     arrow(f, 556 + w, top + 52, 882, top + 52, INK, 1.8)
     cells(f, 888, top + 46, 1, 8, CMP, cs=13, fn=shade)
-    lab(f, 940, top + 86, "묶음의 점수", "토큰마다 1개", CMP)
+    lab(f, 940, top + 86, "타일의 점수", "행마다 1개", CMP)
     xfer(f, 940, top + 40, ty + 38, "쓰기", CMP)
     traits(f, [('메모리 → 칩 (읽기)', '색인 키 17.3 MB · 이어서'), ('칩 → 메모리 (쓰기)', '점수 0.5 MB (33분의 1)'),
-               ('읽은 1 B당 계산', '약 124번 (head 64개)'), ('여러 곳에 나누면', '합칠 일 없음 (토큰마다 따로)')])
+               ('읽은 1 B당 계산', '약 124번 (head 64개)'), ('여러 코어에 나누면', '합칠 일 없음 (토큰마다 따로)')])
     save(f)
 
 
 # ---------------------------------------------------------------- t06 ③ top-k
 def t06_topk():
     f, my, cy = frame("t06-topk", "③ top-k — 점수 131,072개를 모두 보고, 큰 2,048개의 위치를 고름",
-                      "DSA · 행렬곱이 아닌 비교 · 고르는 방법(세기 · 정렬 · 전용 명령)은 디바이스마다 다름", 2, 150, 180)
+                      "DSA · 행렬곱이 아닌 비교 · 빨간 글자 = 손해가 생길 수 있는 곳", 2, 150, 214)
     ty = my + 76
     hot = (5, 17, 26, 30)
 
@@ -413,18 +447,21 @@ def t06_topk():
     f.text(80, top - 14, "점수 전체", 15, weight=700, color=CMP)
     cells(f, 80, top, 1, 34, CMP, cs=12, fn=pat)
     f.text(80, top + 40, "131,072개를 모두 봐야 고를 수 있음", 14, color=MUTED)
+    fac(f, 80, top + 86, "C", "한 번에 다루는 후보 수")
     xfer(f, 330, ty + 18, top - 6, "읽기 (방법에 따라 여러 번)", CMP, ly=my + 196)
     arrow(f, 500, top + 6, 552, top + 6, INK, 1.8)
     f.text(560, top - 14, "큰 2,048개 고르기 (비교)", 15, weight=700)
     ux = 560
     ux += unit(f, ux, top + 12, "벡터", "vec") + 8
     ux += unit(f, ux, top + 12, "스칼라", "sca")
+    fac(f, 560, top + 58, "A", "고르는 방법 (세기 · 정렬 · 전용 명령)")
+    fac(f, 560, top + 92, "B", "맡는 유닛")
     arrow(f, ux + 8, top + 6, 836, top + 6, INK, 1.8)
     cells(f, 842, top - 1, 1, 10, IDX, cs=14, a=.9)
     lab(f, 912, top + 40, "고른 위치", "큰 점수의 토큰 번호", IDX)
     xfer(f, 912, top - 8, ty + 20, "쓰기 8 KB", IDX, ly=my + 196)
     traits(f, [('메모리 → 칩 (읽기)', '점수 0.5 MB (방법에 따라 여러 번)'), ('칩 → 메모리 (쓰기)', '위치 8 KB'),
-               ('읽은 1 B당 계산', '1번 안팎 (비교)'), ('여러 곳에 나누면', '다시 모아야 함 (전체를 봐야 고름)')])
+               ('읽은 1 B당 계산', '1번 안팎 (비교)'), ('여러 코어에 나누면', '다시 모아야 함 (전체를 봐야 고름)')])
     save(f)
 
 
@@ -437,9 +474,10 @@ def num(f, x, y, n):
 
 def t07_gather():
     f, my, cy = frame("t07-gather", "④ 고른 KV 읽기 — 위치를 주소로 바꾸고, 흩어진 행을 칩으로 모아 옴",
-                      "DSA · 고른 행 2,048개 × 656 B = 1.34 MB · 고른 행은 KV cache 곳곳에 흩어져 있음", 3, 220, 196)
+                      "DSA · 고른 행 2,048개 × 656 B = 1.34 MB · 고른 행은 KV cache 곳곳에 흩어져 있음 · 빨간 글자 = 손해가 생길 수 있는 곳",
+                      3, 220, 236, gap=104)
     ty = my + 76
-    f.text(80, ty - 14, "고른 위치 (③)", 16, weight=700, color=IDX)
+    f.text(80, ty - 14, "고른 위치 2,048개 (③)", 16, weight=700, color=IDX)
     for k, s in enumerate(("165", "3,018", "…")):
         f.rect(80, ty + k * 32, 96, 26, IDX_L, IDX, 6, 1.3)
         f.text(128, ty + k * 32 + 18.5, s, 15, "middle", 700, IDX)
@@ -471,7 +509,9 @@ def t07_gather():
     f.text(626, yc + 6, "복사 장치", 15, "middle", 700, MEM)
     for (hx, hy) in hits:
         arrow(f, hx, hy + 2, 626, yc - 21, MEM, 1.5)
-    f.text(900, my + 262, "656 B 행을 흩어 읽기", 15, weight=700, color=MEM)
+    gy = my + 220
+    f.text(900, gy + 38, "656 B 행을 흩어 읽기", 15, weight=700, color=MEM)
+    fac(f, 900, gy + 72, "C", "최소 읽기 단위 ↔ 행 656 B")
     arrow(f, 692, yc, 730, yc, INK, 1.8)
     cells(f, 738, yc - 36, 6, 10, MEM, cs=12,
           fn=lambda i, j: (CVT, .95) if j == 7 else ((RP, .95) if j >= 8 else (MEM, .9)))
@@ -487,15 +527,18 @@ def t07_gather():
             f.text(x + 28, yc + 67, s, 14, weight=600)
         else:
             f.text(x, yc + 67, s, 14, color=MUTED)
+    fac(f, 80, yc + 110, "A", "주소 · 명령을 내는 곳의 수")
+    fac(f, 566, yc + 110, "B", "명령 1개가 옮기는 행 수")
+    fac(f, 906, yc + 110, "D", "⑤ 계산과 겹치기")
     traits(f, [('메모리 → 칩 (읽기)', 'KV 1.34 MB · 흩어서 (2,048곳)'), ('칩 → 메모리 (쓰기)', '없음 (칩 안에서 ⑤로)'),
-               ('읽은 1 B당 계산', '거의 없음 (주소 · 변환)'), ('여러 곳에 나누면', '합칠 일 없음 (행마다 따로)')])
+               ('읽은 1 B당 계산', '거의 없음 (주소 · 변환)'), ('여러 코어에 나누면', '합칠 일 없음 (행마다 따로)')])
     save(f)
 
 
 # ---------------------------------------------------------------- t08 ⑤ attention
 def t08_attn():
     f, my, cy = frame("t08-attn", "⑤ attention — Q와 출력은 칩에 두고, 가져온 타일마다 계산함",
-                      "DSA · 고른 2,048행 · 타일 = 한 번에 계산하는 행 묶음 (크기는 구현마다 다름) · QKᵀ → softmax → PV", 4, 110, 250, gap=78)
+                      "DSA · 고른 2,048행 · QKᵀ → softmax → PV · 빨간 글자 = 손해가 생길 수 있는 곳", 4, 110, 250, gap=78)
     f.text(250, my + 64, "이 단계는 메모리를 읽지 않음 — KV 타일은 ④가 칩에 넘겨줌", 15, color=MUTED)
     f.text(865, my + 48, "출력", 16, weight=700, color=CMP)
     cells(f, 865, my + 60, 1, 12, CMP, cs=14, a=.9)
@@ -504,7 +547,7 @@ def t08_attn():
     lab(f, 146, top + 140, "Q", "칩에 계속 둠", CMP)
     f.text(232, top + 62, "×", 22, "middle", 700)
     cells(f, 252, top, 10, 5, MEM, cs=11, a=.85)
-    lab(f, 279, top + 140, "K 타일", "가져온 행 묶음", MEM)
+    lab(f, 279, top + 140, "K 타일", "④가 가져온 행 묶음", MEM)
     arrow(f, 279, cy - 54, 279, top - 6, MEM, 2.4, "6 4")
     f.text(291, cy - 18, "④가 넘김 · 타일마다", 15, weight=700, color=MEM)
     f.text(342, top + 62, "=", 22, "middle", 700)
@@ -513,6 +556,7 @@ def t08_attn():
     lab(f, 404, top + 140, "점수", None, CMP)
     arrow(f, 438, top + 55, 464, top + 55, INK, 1.8)
     w = unit(f, 468, top + 61, "최댓값 · exp", "vec")
+    fac(f, 468, top - 16, "A", "행렬 ↔ 벡터 유닛의 위치")
     arrow(f, 472 + w, top + 55, 613, top + 55, INK, 1.8)
     cells(f, 617, top, 10, 5, CMP, cs=11, fn=lambda i, j: .15 + .5 * (((i * 3 + j * 5) % 7) / 6))
     lab(f, 644, top + 140, "확률", None, CMP)
@@ -524,7 +568,8 @@ def t08_attn():
     cells(f, 894, top, 10, 10, CMP, cs=11, a=.9)
     lab(f, 949, top + 140, "출력 누적", "칩에 계속 둠", CMP)
     xfer(f, 949, top - 6, my + 80, "모든 타일 뒤 1번 쓰기", CMP)
-    traits(f, [('메모리 → 칩 (읽기)', '없음 (④가 넘김)'), ('칩 → 메모리 (쓰기)', '출력 128 KB'), ('읽은 1 B당 계산', '약 425번 (q head 128개)'), ('여러 곳에 나누면', '부분 결과를 합쳐야 함')])
+    fac(f, 962, top - 16, "B", "나눠 맡기 · 합치기")
+    traits(f, [('메모리 → 칩 (읽기)', '없음 (④가 넘김)'), ('칩 → 메모리 (쓰기)', '출력 128 KB'), ('읽은 1 B당 계산', '약 425번 (q head 128개)'), ('여러 코어에 나누면', '부분 결과를 합쳐야 함')])
     save(f)
 
 
@@ -597,7 +642,418 @@ def t06b_example():
     save(f)
 
 
-ALL = [t01_row, t02_hw, t03_map, t04_proj, t05_index, t06_topk, t07_gather, t08_attn, t06b_example]
+# ================================================================ 단계별 손해 요소 (t05l ~ t08l)
+# 요소마다 한 줄: 왼쪽 = 요소 이름 | 가운데 = 손해가 없는 경우 | 오른쪽 = 손해가 생기는 경우. 디바이스 이름은 쓰지 않음.
+LX, LW = 40, 252                    # 왼쪽 요소 칸
+PX, PWD = (306, 740), 420           # 두 판의 x · 폭
+FH = 160                            # 줄 높이 (그림 = 위 120 · 아래 = 결과 표지)
+SC = [.35, .8, .5, .25, .9, .6, .3, .7, .45, .2, .55, .4, .75, .3, .6, .5]   # 점수 칸 진하기
+
+
+def loss_fig(name, ttl, sub, rows, heads=("손해 없음", "손해 생김")):
+    """rows = (글자, [이름 줄], [설명 줄], (그리기, 결과), (그리기, 결과)). 그리기(f, x, y) = 판 왼쪽 위 기준."""
+    y0 = 112
+    f = Fig(name, 1200, 600)
+    title2(f, ttl, sub)
+    for x, s, col in zip(PX, heads, (GOOD, BAD)):
+        f.text(x + PWD / 2, y0 + 14, s, 17, "middle", 700, col)
+    y = y0 + 30
+    for letter, names, subs, good, bad in rows:
+        f.rect(LX, y, LW, FH, BOX, BOX_E, 12, 1.3)
+        fac(f, LX + 18, y + 40, letter)
+        for i, s in enumerate(names):
+            f.text(LX + 52, y + 39 + i * 24, s, 17, weight=700)
+        ys = y + 39 + len(names) * 24 + 10
+        for i, s in enumerate(subs):
+            f.text(LX + 18, ys + i * 20, s, 13.5, color=MUTED)
+        for x, (draw, cap), fill, st in zip(PX, (good, bad), (GOOD_L, BAD_L), (GOOD, BAD)):
+            f.rect(x, y, PWD, FH, WHITE, BOX_E, 12, 1.3)
+            draw(f, x, y)
+            badge(f, x + 16, y + FH - 14, cap, fill, st, st, "start", 14)
+        y += FH + 14
+    f.h = y + 6
+    save(f)
+
+
+def small(f, x, y, s, color=MUTED, anchor="start", size=13, weight=400):
+    f.text(x, y, s, size, anchor, weight, color)
+
+
+# ---------------------------------------------------------------- ② 색인 점수
+def d2_cores(good):
+    """A 나눠 읽는 코어 수 — 색인 키 구간 4개 ↔ 코어 4개."""
+    def draw(f, x, y):
+        small(f, x + 20, y + 26, "색인 키 (타일 12개로 그림)")
+        sx = x + 20
+        for t in range(12):
+            f.rect(sx + t * 30 + (t // 3) * 6, y + 36, 28, 22, IDX_L, IDX, 3, 1.1)
+        for c in range(4):
+            seg = sx + c * 96
+            bx = seg + 4
+            if good or c == 0:
+                f.rect(bx, y + 82, 80, 28, WHITE, INK, 6, 1.5)
+                small(f, bx + 40, y + 101, f"코어 {c + 1}", INK, "middle", 13, 700)
+            else:
+                f.rect(bx, y + 82, 80, 28, WHITE, GRAY_M, 6, 1.3, "5 4")
+                small(f, bx + 40, y + 101, "쉼", MUTED, "middle", 13, 700)
+            arrow(f, seg + 44, y + 61, (seg + 44) if good else sx + 44, y + 79, IDX, 2 if good else 1.6)
+    return draw
+
+
+def d2_overlap(good):
+    """B 다음 타일 읽기와 겹치기 — 시간 막대."""
+    def draw(f, x, y):
+        lx = x + 92
+        small(f, lx - 10, y + 50, "타일 읽기", INK, "end", 13.5, 700)
+        small(f, lx - 10, y + 86, "계산", INK, "end", 13.5, 700)
+        small(f, x + 400, y + 22, "시간 →", MUTED, "end", 12.5)
+        if good:
+            for t in range(5):
+                lane(f, lx + t * 56, y + 32, 52, IDX_L, IDX, str(t + 1))
+                lane(f, lx + (t + 1) * 56, y + 68, 30, GRAY_L, GRAY_M, str(t + 1))
+        else:
+            for t in range(4):
+                xr = lx + t * 80
+                lane(f, xr, y + 32, 44, IDX_L, IDX, str(t + 1))
+                lane(f, xr + 46, y + 68, 30, GRAY_L, GRAY_M, str(t + 1))
+                if t < 3:
+                    f.rect(xr + 46, y + 32, 32, 26, BAD_L, BAD, 5, 1.2, "4 3")
+            small(f, lx + 62, y + 24, "읽기 멈춤", BAD, "middle", 12.5, 700)
+    return draw
+
+
+def d2_units(good):
+    """C 행렬 ↔ 벡터 유닛의 위치 — head별 점수를 합치는 곳."""
+    def draw(f, x, y):
+        f.rect(x + 20, y + 92, 380, 26, MEMBAND, MEMBAND_E, 6, 1.2)
+        small(f, x + 30, y + 110, "메모리", MEM, size=12.5, weight=700)
+        if good:
+            f.rect(x + 20, y + 14, 380, 62, BOX, INK, 10, 1.5)
+            small(f, x + 32, y + 33, "코어 1개", INK, size=12.5, weight=700)
+            w = unit(f, x + 40, y + 64, "행렬", "mat", "start", 13)
+            arrow(f, x + 44 + w, y + 58, x + 120, y + 58, INK, 1.6)
+            small(f, x + 154, y + 40, "head별 점수", CMP, "middle", 11.5, 700)
+            cells(f, x + 124, y + 46, 2, 6, CMP, cs=10, fn=shade)
+            arrow(f, x + 190, y + 58, x + 218, y + 58, INK, 1.6)
+            w = unit(f, x + 222, y + 64, "head 합", "vec", "start", 13)
+            arrow(f, x + 226 + w, y + 58, x + 318, y + 58, INK, 1.6)
+            cells(f, x + 322, y + 52, 1, 4, CMP, cs=10, fn=shade)
+            arrow(f, x + 342, y + 66, x + 342, y + 96, CMP, 2)
+            small(f, x + 334, y + 110, "점수만 씀", CMP, "end", 12.5, 700)
+        else:
+            for bx, s, p, k in ((x + 20, "행렬 코어", "행렬", "mat"), (x + 250, "벡터 코어", "head 합", "vec")):
+                f.rect(bx, y + 14, 150, 62, BOX, INK, 10, 1.5)
+                small(f, bx + 12, y + 33, s, INK, size=12.5, weight=700)
+                unit(f, bx + 75, y + 64, p, k, "middle", 13)
+            route(f, [(x + 95, y + 76), (x + 95, y + 100), (x + 325, y + 100), (x + 325, y + 79)], BAD, 2.2)
+            small(f, x + 210, y + 114, "head별 점수 (점수의 64배)", BAD, "middle", 12, 700)
+    return draw
+
+
+def t05l_loss():
+    loss_fig("t05l-index-loss", "② 색인 점수 — 손해가 생길 수 있는 곳 3가지",
+             "색인 키 17.3 MB를 타일로 나눠 읽음 · 읽기가 시간을 정하는 단계라서, 메모리를 쉬지 않고 읽는 것이 중요함", [
+                 ("A", ["나눠 읽는 코어 수"], ["색인 키를 구간으로 나눠", "동시에 읽는 코어"],
+                  (d2_cores(True), "여러 코어가 구간을 나눠 동시에 읽음"),
+                  (d2_cores(False), "일부 코어만 읽어서 메모리 속도를 다 못 씀")),
+                 ("B", ["다음 타일 읽기와", "겹치기"], ["읽기와 계산을 동시에 진행"],
+                  (d2_overlap(True), "다음 타일을 읽는 동안 지금 타일을 계산함"),
+                  (d2_overlap(False), "읽기와 계산을 번갈아 해서 읽기가 멈춤")),
+                 ("C", ["행렬 ↔ 벡터", "유닛의 위치"], ["head별 점수를 합치는 곳"],
+                  (d2_units(True), "head별 점수를 칩 안에서 바로 합침"),
+                  (d2_units(False), "head별 점수를 메모리에 썼다가 다시 읽음")),
+             ])
+
+
+# ---------------------------------------------------------------- ③ top-k
+def d3_method(good):
+    """A 고르는 방법 — 세기 (훑으며 칸별 개수) vs 정렬 (둘씩 비교하며 합침)."""
+    def draw(f, x, y):
+        sx = x + 110
+        small(f, x + 20, y + 42, "점수")
+        if good:
+            cells(f, sx, y + 28, 1, 16, CMP, cs=17, fn=lambda i, j: SC[j])
+            arrow(f, sx, y + 62, sx + 16 * 17, y + 62, INK, 1.8)
+            small(f, x + 20, y + 67, "훑으며 셈")
+            small(f, x + 20, y + 108, "칸별 개수")
+            base = y + 114
+            for k, h in enumerate((8, 16, 26, 34, 22, 14, 8, 5)):
+                fill, st = (CMP, CMP) if k >= 6 else ((HL, HL_E) if k == 5 else (GRAY_L, GRAY_M))
+                f.rect(sx + k * 34, base - h, 26, h, fill, st, 2, 1.1)
+            f.line(sx - 4, base, sx + 8 * 34, base, MUTED, 1.2)
+        else:
+            cs = 34
+            cells(f, sx, y + 20, 1, 8, CMP, cs=cs, fn=lambda i, j: SC[j])
+            for s, (g, yb) in enumerate(((2, y + 72), (4, y + 93), (8, y + 114))):
+                small(f, x + 20, yb + 4, f"{s + 1}단계 · {g}개씩")
+                for a in range(0, 8, g):
+                    x1, x2 = sx + a * cs + 4, sx + (a + g) * cs - 4
+                    f.line(x1, yb - 7, x1, yb, INK, 1.5)
+                    f.line(x1, yb, x2, yb, INK, 1.5)
+                    f.line(x2, yb - 7, x2, yb, INK, 1.5)
+    return draw
+
+
+def d3_unit(good):
+    """B 맡는 유닛 — 넓은 유닛이 top-k만 vs ④와 같은 유닛을 나눠 씀."""
+    def draw(f, x, y):
+        if good:
+            small(f, x + 20, y + 40, "점수")
+            cells(f, x + 70, y + 26, 1, 16, CMP, cs=20, fn=lambda i, j: SC[j])
+            f.rect(x + 20, y + 56, 380, 60, BOX, INK, 10, 1.5)
+            for i in range(8):
+                lx = x + 70 + i * 40 + 3
+                arrow(f, lx + 17, y + 50, lx + 17, y + 64, CMP, 1.4)
+                f.rect(lx, y + 66, 34, 20, WHITE, INK, 4, 1.2)
+            small(f, x + 32, y + 107, "넓은 유닛 — 여러 갈래가 점수를 나눠 셈 · top-k만 함", INK, size=12.5, weight=700)
+        else:
+            lx = x + 124
+            small(f, x + 20, y + 26, "두 일이 같은 유닛을 씀")
+            small(f, x + 400, y + 26, "시간 →", MUTED, "end", 12.5)
+            small(f, lx - 10, y + 59, "③ top-k", INK, "end", 13.5, 700)
+            lane(f, lx, y + 40, 136, CMP_L, CMP, "고르기")
+            small(f, lx - 10, y + 97, "④ 명령 내기", INK, "end", 13.5, 700)
+            f.rect(lx, y + 78, 136, 26, BAD_L, BAD, 5, 1.2, "4 3")
+            small(f, lx + 68, y + 95.5, "기다림", BAD, "middle", 12.5, 700)
+            lane(f, lx + 140, y + 78, 132, MEM_L, MEM, "명령 내기")
+    return draw
+
+
+def d3_cands(good):
+    """C 한 번에 다루는 후보 수 — 1번에 고름 vs 나눠 고른 뒤 한 번 더."""
+    def box(f, x, y, w, s, fill, st):
+        f.rect(x, y, w, 40, fill, st, 8, 1.4)
+        small(f, x + w / 2, y + 25, s, INK, "middle", 13.5, 700)
+
+    def draw(f, x, y):
+        if good:
+            box(f, x + 40, y + 40, 150, "후보 131,072개", CMP_L, CMP)
+            arrow(f, x + 196, y + 60, x + 262, y + 60, INK, 1.8)
+            box(f, x + 268, y + 40, 112, "2,048개", IDX_L, IDX)
+            small(f, x + 229, y + 104, "1번 고름", INK, "middle", 13, 700)
+        else:
+            for k in (2, 1):
+                f.rect(x + 20 + 5 * k, y + 40 - 5 * k, 120, 40, WHITE, CMP, 8, 1.2)
+            box(f, x + 20, y + 40, 120, "16,384개 × 8", CMP_L, CMP)
+            arrow(f, x + 156, y + 60, x + 186, y + 60, INK, 1.8)
+            box(f, x + 190, y + 40, 100, "16,384개", CMP_L, CMP)
+            arrow(f, x + 296, y + 60, x + 326, y + 60, INK, 1.8)
+            box(f, x + 330, y + 40, 72, "2,048개", IDX_L, IDX)
+            small(f, x + 171, y + 104, "1번째 고름", BAD, "middle", 13, 700)
+            small(f, x + 311, y + 104, "2번째 고름", BAD, "middle", 13, 700)
+    return draw
+
+
+def t06l_loss():
+    loss_fig("t06l-topk-loss", "③ top-k — 손해가 생길 수 있는 곳 3가지",
+             "점수 131,072개에서 큰 2,048개를 고름 · ④는 이 결과를 기다리므로, 걸린 시간이 그대로 전체 시간에 더해짐", [
+                 ("A", ["고르는 방법"], ["세기 · 정렬 · 전용 명령"],
+                  (d3_method(True), "점수를 몇 번만 훑음 → 일이 후보 수에 비례"),
+                  (d3_method(False), "단계마다 전체를 다시 봄 → 후보가 늘면 단계도 늘어남")),
+                 ("B", ["맡는 유닛"], ["고르는 일을 하는 유닛과", "그 유닛이 맡은 다른 일"],
+                  (d3_unit(True), "넓은 유닛이 top-k만 맡음"),
+                  (d3_unit(False), "④와 같은 유닛을 나눠 써서 한쪽이 기다림")),
+                 ("C", ["한 번에 다루는", "후보 수"], ["명령 1번에 넣을 수 있는", "점수 개수"],
+                  (d3_cands(True), "후보 전체를 한 번에 다룸"),
+                  (d3_cands(False), "나눠 고른 뒤 남은 후보에서 한 번 더 고름")),
+             ], heads=("손해가 적음", "손해가 큼"))
+
+
+# ---------------------------------------------------------------- ④ 고른 KV 읽기
+def tbar(f, x, y, w, col, step=11):
+    """명령 내는 시간 막대. 눈금 1칸 = 명령 1개."""
+    f.rect(x, y, w, 14, col, col, 3, 1)
+    for k in range(1, int(w // step)):
+        f.line(x + k * step, y + 3, x + k * step, y + 11, WHITE, 1)
+
+
+def d4_issue(good):
+    """A 주소 · 명령을 내는 곳의 수 — 위치 2,048개를 4곳이 나눠 vs 1곳이 전부."""
+    def draw(f, x, y):
+        small(f, x + 20, y + 28, "위치 2,048개")
+        small(f, x + 128, y + 28, "명령을 내는 곳")
+        small(f, x + 232, y + 28, "명령 내는 시간 →")
+        rys = [y + 40 + r * 21 for r in range(4)]
+        for ry in rys:
+            cells(f, x + 20, ry, 1, 4, IDX, cs=14, a=.9)
+        if good:
+            for ry in rys:
+                c = ry + 7
+                arrow(f, x + 82, c, x + 124, c, INK, 1.4)
+                f.rect(x + 128, c - 9, 76, 18, GRAY_L, GRAY_M, 9, 1.2)
+                small(f, x + 166, c + 4.5, "512개", INK, "middle", 12, 700)
+                tbar(f, x + 232, c - 7, 44, GOOD)
+        else:
+            c = (rys[1] + rys[2]) / 2 + 7
+            for ry in rys:
+                arrow(f, x + 82, ry + 7, x + 124, c, INK, 1.4)
+            f.rect(x + 128, c - 9, 76, 18, GRAY_L, BAD, 9, 2)
+            small(f, x + 166, c + 4.5, "2,048개", INK, "middle", 12, 700)
+            tbar(f, x + 232, c - 7, 176, BAD)
+    return draw
+
+
+def d4_rows(good):
+    """B 명령 1개가 옮기는 행 수 — 4행 vs 1행 · 아래 = 명령 내는 차례."""
+    def draw(f, x, y):
+        f.rect(x + 20, y + 22, 78, 30, WHITE, INK, 6, 1.6)
+        small(f, x + 59, y + 42, "명령 1개", INK, "middle", 13.5, 700)
+        small(f, x + 59, y + 72, "명령 512개" if good else "명령 2,048개", GOOD if good else BAD, "middle", 13, 700)
+        kx, ky, pw = x + 160, y + 14, 42
+        hot = {0: 1, 2: 3, 3: 0, 5: 2} if good else {2: 3}
+        bus = y + 66
+        f.line(x + 98, y + 37, x + 112, y + 37, MEM, 1.8)
+        f.line(x + 112, y + 37, x + 112, bus, MEM, 1.8)
+        f.line(x + 112, bus, kx + max(hot) * pw - 4, bus, MEM, 1.8)
+        for p in range(6):
+            for r in range(4):
+                f.rect(kx + p * pw, ky + r * 11, pw - 8, 6, MEM if hot.get(p) == r else "#c9dcf5", rx=2)
+            if p in hot:
+                gx, ry = kx + p * pw - 4, ky + hot[p] * 11 + 3
+                f.line(gx, bus, gx, ry, MEM, 1.8)
+                f.line(gx, ry, gx + 4, ry, MEM, 1.8)
+        lx, ly = x + 100, y + 84
+        small(f, x + 20, ly + 15, "명령 내기")
+        if good:
+            for k in range(8):
+                lane(f, lx + k * 33, ly, 30, WHITE, INK, "명령", h=20)
+        else:
+            for k in range(4):
+                lane(f, lx + k * 88, ly, 30, WHITE, INK, "명령", h=20)
+                if k < 3:
+                    f.rect(lx + k * 88 + 32, ly, 54, 20, BAD_L, BAD, 4, 1.1, "4 3")
+                    small(f, lx + k * 88 + 59, ly + 14.5, "고정 시간", BAD, "middle", 11, 700)
+    return draw
+
+
+def d4_unit(good):
+    """C 최소 읽기 단위 — 행 656 B를 덮는 단위 (가로 = 바이트, 비례)."""
+    def draw(f, x, y):
+        k, x0 = .25, x + 20
+        ub, off = (32, 0) if good else (512, 400)
+        small(f, x0, y + 28, f"최소 읽기 단위 {ub} B (예) · 가로 = 바이트")
+        n = -(-(off + 656) // ub)
+        for i in range(n):
+            f.rect(x0 + i * ub * k, y + 40, ub * k, 40, GRAY_L, GRAY_M, 1.5 if ub < 100 else 4, 1.1)
+        f.rect(x0 + off * k, y + 48, 656 * k, 24, MEM, rx=3)
+        small(f, x0 + off * k + 656 * k / 2, y + 65, "행 656 B", WHITE, "middle", 12.5, 700)
+        if good:
+            small(f, x0, y + 104, "읽는 양 672 B (2% 더)", GOOD, size=13.5, weight=700)
+        else:
+            small(f, x0, y + 104, "읽는 양 1,024 ~ 1,536 B (1.6 ~ 2.3배)", BAD, size=13.5, weight=700)
+    return draw
+
+
+def d4_overlap(good):
+    """D ⑤ 계산과 겹치기 — 시간 막대."""
+    def draw(f, x, y):
+        lx = x + 92
+        small(f, lx - 10, y + 50, "④ 읽기", INK, "end", 13.5, 700)
+        small(f, lx - 10, y + 86, "⑤ 계산", INK, "end", 13.5, 700)
+        small(f, x + 400, y + 22, "시간 →", MUTED, "end", 12.5)
+        if good:
+            w = 56
+            for t in range(4):
+                lane(f, lx + t * w, y + 32, w - 4, MEM_L, MEM, f"타일 {t + 1}")
+                lane(f, lx + (t + 1) * w, y + 68, w - 4, GRAY_L, GRAY_M, f"타일 {t + 1}")
+            hx = lx + w - 3
+            f.rect(hx, y + 27, w + 2, 72, "none", GOOD, 6, 1.6, "5 4")
+            small(f, hx + w / 2 + 1, y + 114, "같은 시간에 진행", GOOD, "middle", 12.5, 700)
+        else:
+            w4, w5 = 70, 34
+            for t in range(4):
+                lane(f, lx + t * w4, y + 32, w4 - 4, MEM_L, MEM, f"타일 {t + 1}")
+                x5 = lx + (t + 1) * w4
+                lane(f, x5, y + 68, w5, GRAY_L, GRAY_M, str(t + 1))
+                if t < 3:
+                    f.rect(x5 + w5 + 2, y + 68, w4 - w5 - 6, 26, BAD_L, BAD, 5, 1.2, "4 3")
+            small(f, lx + w4 + w5 + 17, y + 114, "⑤가 기다림", BAD, "middle", 12.5, 700)
+    return draw
+
+
+def t07l_loss():
+    loss_fig("t07l-gather-loss", "④ 고른 KV 읽기 — 손해가 생길 수 있는 곳 4가지",
+             "고른 행 2,048개 (656 B씩 · 주소가 모두 다름) · 데이터는 1.34 MB로 작아서, 주소 · 명령 일이 시간을 정하기 쉬움", [
+                 ("A", ["주소 · 명령을", "내는 곳의 수"], ["2,048개의 주소를 만들고", "명령을 냄 (그림은 4곳)"],
+                  (d4_issue(True), "여러 곳이 나눠 동시에 냄"),
+                  (d4_issue(False), "1곳이 2,048개를 차례로 냄")),
+                 ("B", ["명령 1개가", "옮기는 행 수"], ["명령 수 =", "2,048 ÷ 명령 1개의 행 수"],
+                  (d4_rows(True), "명령 1개가 4행을 옮기고, 바로 다음 명령을 냄"),
+                  (d4_rows(False), "명령 1개가 1행을 옮기고, 명령마다 고정 시간이 듦")),
+                 ("C", ["최소 읽기 단위"], ["메모리가 한 번에 내주는", "가장 작은 크기"],
+                  (d4_unit(True), "단위가 행보다 훨씬 작아서 필요한 만큼만 읽음"),
+                  (d4_unit(False), "단위가 커서 행 1개에 단위 2 ~ 3개를 읽음")),
+                 ("D", ["⑤ 계산과 겹치기"], ["④ 읽기와 ⑤ 계산을", "타일마다 동시에 진행"],
+                  (d4_overlap(True), "다음 타일을 읽는 동안 지금 타일을 계산함"),
+                  (d4_overlap(False), "④가 ⑤보다 길면 그 차이만큼 ⑤가 기다림")),
+             ])
+
+
+# ---------------------------------------------------------------- ⑤ attention
+def d5_units(good):
+    """A 행렬 ↔ 벡터 유닛의 위치 — 점수 · 확률이 넘어가는 길."""
+    ops = (("QKᵀ", "mat"), ("softmax", "vec"), ("PV", "mat"))
+
+    def draw(f, x, y):
+        f.rect(x + 20, y + 92, 380, 26, MEMBAND, MEMBAND_E, 6, 1.2)
+        small(f, x + 30, y + 110, "메모리", MEM, size=12.5, weight=700)
+        if good:
+            f.rect(x + 20, y + 14, 380, 62, BOX, INK, 10, 1.5)
+            small(f, x + 32, y + 33, "코어 1개", INK, size=12.5, weight=700)
+            cxs = (x + 90, x + 210, x + 330)
+            ws = [unit(f, cx, y + 64, s, k, "middle", 13) for cx, (s, k) in zip(cxs, ops)]
+            for i in range(2):
+                arrow(f, cxs[i] + ws[i] / 2 + 6, y + 58, cxs[i + 1] - ws[i + 1] / 2 - 6, y + 58, INK, 1.6)
+        else:
+            bxs = (x + 20, x + 154, x + 288)
+            for bx, s, (p, k) in zip(bxs, ("행렬 코어", "벡터 코어", "행렬 코어"), ops):
+                f.rect(bx, y + 14, 112, 62, BOX, INK, 10, 1.5)
+                small(f, bx + 10, y + 33, s, INK, size=12.5, weight=700)
+                unit(f, bx + 56, y + 64, p, k, "middle", 13)
+            for i, s in enumerate(("점수", "확률")):
+                x1, x2 = bxs[i] + 86, bxs[i + 1] + 26
+                route(f, [(x1, y + 76), (x1, y + 99), (x2, y + 99), (x2, y + 79)], BAD, 2.2)
+                small(f, (x1 + x2) / 2, y + 113, s, BAD, "middle", 12, 700)
+    return draw
+
+
+def d5_split(good):
+    """B 나눠 맡기 · 합치기 — 코어마다 요청 1개 vs 요청 1개를 4코어가 나눔."""
+    def draw(f, x, y):
+        for i in range(4):
+            yy = y + 18 + i * 24
+            f.rect(x + 20, yy, 160, 20, WHITE, INK, 5, 1.3)
+            s = f"코어 {i + 1} — 요청 {i + 1}" if good else f"코어 {i + 1} — 요청 1의 1/4"
+            small(f, x + 30, yy + 14.5, s, INK, size=12.5, weight=700)
+            arrow(f, x + 186, yy + 10, x + 212, yy + 10, CMP, 1.4)
+            f.rect(x + 216, yy + 3, 40, 14, CMP if good else CMP_L, CMP, 3, 1.1)
+        if good:
+            small(f, x + 268, y + 72, "출력 4개 · 바로 씀", CMP, size=13, weight=700)
+        else:
+            my_ = y + 64
+            for i in range(4):
+                f.line(x + 258, y + 28 + i * 24, x + 280, my_, CMP, 1.2)
+            w = unit(f, x + 284, my_ + 6, "합치기", "vec", "start", 13)
+            arrow(f, x + 288 + w, my_, x + 370, my_, INK, 1.6)
+            f.rect(x + 374, my_ - 7, 30, 14, CMP, CMP, 3, 1.1)
+            small(f, x + 216, y + 122, "부분 출력", CMP, size=12, weight=700)
+    return draw
+
+
+def t08l_loss():
+    loss_fig("t08l-attn-loss", "⑤ attention — 손해가 생길 수 있는 곳 2가지",
+             "고른 2,048행을 타일마다 QKᵀ → softmax → PV로 계산함 · 계산이 시간을 정하는 단계", [
+                 ("A", ["행렬 ↔ 벡터", "유닛의 위치"], ["점수 · 확률이 넘어가는 길"],
+                  (d5_units(True), "점수 · 확률이 칩 안에서 바로 넘어감"),
+                  (d5_units(False), "점수 · 확률이 타일마다 메모리를 거침")),
+                 ("B", ["나눠 맡기 · 합치기"], ["요청 수가 코어 수보다", "적을 때"],
+                  (d5_split(True), "코어마다 요청 1개라서 합칠 일 없음"),
+                  (d5_split(False), "요청 1개를 나눠 맡아서 합치기가 더해짐")),
+             ])
+
+
+ALL = [t01_row, t02_hw, t03_map, t04_proj, t05_index, t06_topk, t07_gather, t08_attn, t06b_example,
+       t05l_loss, t06l_loss, t07l_loss, t08l_loss]
 
 if __name__ == "__main__":
     keys = sys.argv[1:]
