@@ -1,4 +1,4 @@
-"""sparse-attention-device-dataflow-claude.md 그림 (입문판) — x01 ~ x05 · x07.
+"""sparse-attention-device-dataflow-claude.md 그림 (입문판) — x01 ~ x09.
 
   python make_device_figures.py        → 이 폴더에 x01 ~ x05 · x07 (*.svg · *.png, PNG는 headless Chrome 2배)
   python make_device_figures.py x02    → 이름에 x02가 들어간 그림만
@@ -464,7 +464,296 @@ def x07_topk():
     save(f)
 
 
-ALL = [x01_need, x05_hw, x07_topk, x02_gather, x03_attn, x04_summary]
+# ---------------------------------------------------------------- 공통 흐름 + 손해 요소 (x06 · x08 · x09)
+def fac(f, x, y, letter, s, size=15):
+    """손해 요소 표지: 빨간 동그라미 글자 + 빨간 굵은 설명. y = 글자 기준선."""
+    f.rect(x, y - 18, 24, 24, BAD, BAD, 12, 1)
+    f.text(x + 12, y - 1, letter, 14, "middle", 700, WHITE)
+    f.text(x + 32, y, s, size, "start", 700, BAD)
+
+
+def step_row(f, y, steps, h=104, x0=64, w_all=1192, gap=46):
+    """단계 카드 한 줄. steps = (제목, 보조, [(알약, 종류)]). 반환 = [(x, w)]."""
+    n = len(steps)
+    w = (w_all - gap * (n - 1)) / n
+    out = []
+    for i, (head, sub, ps) in enumerate(steps):
+        x = x0 + i * (w + gap)
+        f.rect(x, y, w, h, WHITE, INK, 12, 1.5)
+        f.text(x + 18, y + 32, head, 17, weight=700)
+        if sub:
+            f.text(x + 18, y + 56, sub, 13.5, color=MUTED)
+        if ps:
+            pills(f, x + 18, y + 90, [(t, k, False) for t, k in ps], 14)
+        if i:
+            arrow(f, x - gap + 6, y + h / 2, x - 6, y + h / 2, INK, 1.8)
+        out.append((x, w))
+    return out
+
+
+def flow_top(f, h):
+    """공통 흐름 판 + 메모리 띠. 반환 = 메모리 띠 위 y."""
+    f.rect(40, 108, 1240, h, BOX, BOX_E, 14, 1.3)
+    f.text(64, 142, "공통 흐름", 18, weight=700)
+    my = 160
+    f.rect(64, my, 1192, 72, MEMBAND, MEMBAND_E, 12, 1.4)
+    f.text(84, my + 43, "메모리", 16, weight=700, color=MEM)
+    return my
+
+
+def x06_gather_flow():
+    f = Fig("x06-gather-flow", 1320, 806)
+    title2(f, "④ 모아 오기 — 흐름은 어느 디바이스나 같고, 손해는 4곳에서 생김",
+           "고른 행 2,048개 (656 B씩 · 주소가 모두 다름) · 빨간 글자 = 디바이스에 따라 손해가 생기는 곳")
+    my = flow_top(f, 340)
+    hot = {1: 2, 3: 0, 4: 3, 6: 1, 8: 4, 9: 2}          # 페이지 → 고른 행
+    for p in range(11):
+        x = 190 + p * 96
+        for r in range(5):
+            f.rect(x, my + 12 + r * 10, 80, 7, MEM if hot.get(p) == r else "#c9dcf5", rx=2)
+    cy = 272
+    xs = step_row(f, cy, [("④-1 위치 → 행 번호", "페이지 표 찾기", [("스칼라", "sca")]),
+                          ("④-2 행 번호 → 주소", "곱셈 · 덧셈", [("스칼라", "sca")]),
+                          ("④-3 복사 명령", "주소마다 명령 → 옮김", [("스칼라", "sca"), ("복사 장치", "dma")]),
+                          ("④-4 형식 변환 → ⑤", "FP8 × scale → BF16", [("벡터", "vec")])])
+    ax = xs[2][0] + 150
+    arrow(f, ax, my + 74, ax, cy - 4, MEM, 2.6)
+    fac(f, ax + 16, my + 104, "C", "메모리 쪽 — 최소 읽기 단위 · 연결 속도")
+    fac(f, xs[1][0] + 18, cy + 144, "A", "명령을 내는 곳의 수")
+    fac(f, xs[2][0] + 18, cy + 144, "B", "명령 1개가 옮기는 양 · 시간")
+    fac(f, xs[3][0] + 18, cy + 144, "D", "계산과 겹치기")
+    # 2) 명령을 내는 곳의 수에 따라
+    py = 468
+    f.rect(40, py, 1240, 318, BOX, BOX_E, 14, 1.3)
+    f.text(64, py + 34, "같은 2,048행을 옮길 때 — A · B가 시간을 가름", 18, weight=700)
+    f.rect(924, py + 21, 9, 9, INK, rx=1.5)
+    f.text(940, py + 31, "명령 1개", 13.5, color=MUTED)
+    f.rect(1032, py + 21, 34, 9, MEM, rx=2)
+    f.text(1074, py + 31, "데이터 이동", 13.5, color=MUTED)
+    tx = 360
+    rows = [("명령을 내는 곳이 많음", "GPU — SM마다 주소 계산 · 명령", True),
+            ("명령을 내는 곳이 적음", "TPU — 스칼라 코어가 차례로 명령", False)]
+    for k, (name, sub, many) in enumerate(rows):
+        y0 = py + 64 + k * 118
+        f.text(64, y0 + 30, name, 17, weight=700)
+        f.text(64, y0 + 55, sub, 13.5, color=MUTED)
+        if many:
+            for ln in range(6):
+                for j in range(4):
+                    f.rect(tx + j * 13, y0 + 6 + ln * 11, 9, 7, INK, rx=1.5)
+            f.rect(tx, y0 + 80, 42, 9, MEM, rx=2)
+            res = (GOOD_L, GOOD, "명령이 금방 끝남", "손해가 거의 없음")
+        else:
+            for j in range(38):
+                f.rect(tx + j * 15, y0 + 30, 9, 7, INK, rx=1.5)
+            f.text(tx + 38 * 15 + 8, y0 + 38, "× 2,048", 15, "start", 700, BAD)
+            f.rect(tx, y0 + 80, 42, 9, MEM, rx=2)
+            res = (BAD_L, BAD, "명령 시간이 더 김", "명령 약 100 µs · 이동 약 0.4 µs")
+        fill, stroke, t1, t2 = res
+        f.rect(1064, y0 + 2, 196, 88, fill, stroke, 12, 1.6)
+        f.text(1080, y0 + 36, t1, 16, weight=700, color=stroke)
+        f.text(1080, y0 + 64, t2, 13, color=INK)
+    arrow(f, tx, py + 300, 1036, py + 300, AXIS, 1.6)
+    f.text(1044, py + 305, "시간 (길이는 개념)", 13.5, color=MUTED)
+    save(f)
+
+
+def x08_topk_flow():
+    f = Fig("x08-topk-flow", 1320, 532)
+    title2(f, "③ top-k — 흐름은 어느 디바이스나 같고, 손해는 4곳에서 생김",
+           "점수 131,072개에서 큰 2,048개의 위치를 고름 · 빨간 글자 = 디바이스에 따라 손해가 생기는 곳")
+    my = flow_top(f, 402)
+    cells(f, 190, my + 22, 2, 34, CMP, cs=13, fn=lambda i, j: .2 + .7 * (((i * 7 + j * 13) % 11) / 10))
+    f.text(190 + 34 * 13 + 18, my + 43, "점수 0.5 MB", 15, "start", 700, CMP)
+    cells(f, 900, my + 22, 2, 16, IDX, cs=13, a=.9)
+    f.text(900 + 16 * 13 + 18, my + 43, "위치 8 KB", 15, "start", 700, IDX)
+    cy = 272
+    xs = step_row(f, cy, [("점수 읽기", "방법에 따라 여러 번", [("복사 장치", "dma")]),
+                          ("고르기", "세기 · 정렬 · 전용 명령", [("벡터", "vec"), ("스칼라", "sca")]),
+                          ("위치 쓰기", "2,048개", [("복사 장치", "dma")]),
+                          ("④ 시작", "③이 끝나야 시작", None)])
+    arrow(f, xs[0][0] + 130, my + 74, xs[0][0] + 130, cy - 4, CMP, 2.6)
+    arrow(f, xs[2][0] + 130, cy - 4, xs[2][0] + 130, my + 74, IDX, 2.6)
+    fac(f, xs[1][0] + 18, cy + 144, "A", "맡는 유닛 — 행렬 유닛을 못 씀")
+    fac(f, xs[1][0] + 18, cy + 178, "B", "고르는 방법 — 일의 양")
+    fac(f, xs[1][0] + 18, cy + 212, "C", "나눠 맡기 — 쿼리 1개 = 코어 1개")
+    fac(f, xs[3][0] + 18, cy + 144, "D", "기다림 — ④가 멈춰 있음")
+    save(f)
+
+
+def x09_attn_flow():
+    f = Fig("x09-attn-flow", 1320, 462)
+    title2(f, "⑤ attention — 흐름은 어느 디바이스나 같고, 손해는 2곳에서 생김",
+           "고른 2,048행 = 64행 타일 32개 · 빨간 글자 = 디바이스에 따라 손해가 생기는 곳")
+    my = flow_top(f, 334)
+    f.text(190, my + 43, "KV — ④가 이미 칩으로 가져옴", 15, "start", 400, MUTED)
+    cells(f, 1000, my + 22, 2, 14, CMP, cs=13, a=.9)
+    f.text(1000 + 14 * 13 + 14, my + 43, "출력", 15, "start", 700, CMP)
+    cy = 272
+    xs = step_row(f, cy, [("QKᵀ", "타일 64행 × q head 128개", [("행렬", "mat")]),
+                          ("softmax", "최댓값 · exp · 합", [("벡터", "vec")]),
+                          ("PV", "확률 × V (같은 타일)", [("행렬", "mat")]),
+                          ("출력 쓰기", "타일 32개를 다 계산한 뒤", None)])
+    x1, x3 = xs[0][0], xs[2][0] + xs[2][1]
+    f.line(x1, cy - 14, x3, cy - 14, MUTED, 1.4)
+    f.line(x1, cy - 14, x1, cy - 6, MUTED, 1.4)
+    f.line(x3, cy - 14, x3, cy - 6, MUTED, 1.4)
+    f.rect((x1 + x3) / 2 - 92, cy - 26, 184, 24, BOX, rx=6)
+    f.text((x1 + x3) / 2, cy - 9, "타일마다 반복 (32번)", 14, "middle", 700, MUTED)
+    arrow(f, xs[3][0] + 130, cy - 4, xs[3][0] + 130, my + 74, CMP, 2.6)
+    fac(f, xs[1][0] + 18, cy + 144, "A", "행렬 ↔ 벡터 유닛의 위치")
+    fac(f, xs[3][0] + 18, cy + 144, "B", "나눠 맡기 · 합치기")
+    save(f)
+
+
+# ---------------------------------------------------------------- d01 ~ d04 디바이스 1개의 ③ → ④ → ⑤ 흐름
+DEVS = [
+    dict(name="d01-gpu-flow", ttl="GPU B200 — SM마다 주소를 만들고 4행씩 모아 읽어서, 흩어 읽는 비용이 숨음",
+         sub="기준 디바이스 · SM 1개를 그림 (B200에 148개) · 요청 1개 · 초록 = 손해 없음 · 노랑 = 느림 · 빨강 = 손해",
+         mem="메모리 (HBM 192 GB · 8 TB/s)", core="칩 — SM 148개 중 1개", tag=("32 B 단위", True),
+         topk=(("SM 1개", "vec"), "개수 세기", "스레드 512개 · 최대 4번", (WARN_L, WARN, "약 76 µs", "색인 키 읽기의 30배")),
+         gather=("warp 1개", ["스레드 32개가", "64행 주소 계산"], "SM마다 × 48", "명령 1개 = 4행", False,
+                 (GOOD_L, GOOD, "SM마다 동시에 명령을 냄", "다음 타일 읽기가 ⑤ 계산과 겹쳐 숨음")),
+         attn=(False, (GOOD_L, GOOD, "칩 안에서 바로 넘어감", "요청 1개면 SM 32개가 나눠 계산"))),
+    dict(name="d02-tpu-flow", ttl="TPU Ironwood — 스칼라 코어 1개가 행마다 복사 명령을 차례로 냄",
+         sub="TensorCore 1개를 그림 (칩에 2개) · 요청 1개 · 초록 = 손해 없음 · 빨강 = GPU보다 손해",
+         mem="메모리 (HBM 192 GiB · 7.37 TB/s)", core="칩 — TensorCore 2개 중 1개", tag=("512 B 타일", False),
+         topk=(("벡터 유닛", "vec"), "정렬", "점수 전체를 크기 순서로", (BAD_L, BAD, "점수 행렬곱의 27배", "TPU v5e 측정")),
+         gather=("스칼라 코어", ["행 번호 → 주소", "행마다 명령"], "× 2,048", "명령 1개 = 1행", True,
+                 (BAD_L, BAD, "명령 내기 약 100 µs", "같은 양의 데이터 이동은 약 0.4 µs (추정)")),
+         attn=(False, (GOOD_L, GOOD, "칩 안에서 바로 넘어감", "행렬 (MXU) → 벡터 → 행렬"))),
+    dict(name="d03-ascend-flow", ttl="Ascend 910C — 행마다 복사하고, attention 중간 결과가 메모리를 거침",
+         sub="코어 1쌍을 그림 · 요청 1개 · 초록 = 손해 없음 · 노랑 = 제한 · 빨강 = GPU보다 손해",
+         mem="메모리 (HBM 128 GB · 약 3.2 TB/s)", core="칩 — 행렬 코어와 벡터 코어가 따로 있음", tag=("512 B 단위", False),
+         topk=(("벡터 코어", "vec"), "나눠 정렬 → 병합", "색인 점수 커널 안에서", (WARN_L, WARN, "k ≤ 2,048", "INT8 · 색인 head 64개만")),
+         gather=("스칼라 유닛", ["행 번호 → 주소", "행마다 복사"], "× 2,048", "명령 1개 = 1행", True,
+                 (BAD_L, BAD, "행마다 복사", "흩어 읽기로 이동 시간이 늘어남")),
+         attn=(True, (BAD_L, BAD, "점수 · 확률이 메모리를 거침", "코어 사이 이동이 계산에 더해짐"))),
+    dict(name="d04-trainium-flow", ttl="Trainium2 — 범용 코어(GpSimd)가 top-k와 흩어 읽기 명령을 함께 맡음",
+         sub="NeuronCore 1개를 그림 (칩에 8개) · 요청 1개 · 초록 = 손해 없음 · 빨강 = GPU보다 손해",
+         mem="메모리 (HBM 96 GiB · 2.9 TB/s)", core="칩 — NeuronCore 8개 중 1개", tag=("2 KiB 이상 권장", False),
+         topk=(("GpSimd", "sca"), "top-k 명령", "한 번에 후보 6.5만 개 미만", (BAD_L, BAD, "약 220 µs (6.5만 개)", "④와 같은 GpSimd를 나눠 씀")),
+         gather=("GpSimd", ["흩어 읽기", "명령을 만듦"], "전송마다", "약 1.3 µs 고정 비용", True,
+                 (BAD_L, BAD, "작은 전송은 고정 비용이 큼", "AWS 커널은 실제 양의 16배를 옮김")),
+         attn=(False, (GOOD_L, GOOD, "NeuronCore 안에서 이어짐", "행렬 배치를 바꿔 1.3배 빨라짐"))),
+]
+
+
+def res_box(f, x, y, w, r):
+    fill, stroke, t1, t2 = r
+    f.rect(x, y, w, 82, fill, stroke, 12, 1.6)
+    f.text(x + 16, y + 32, t1, 16, weight=700, color=stroke)
+    f.text(x + 16, y + 60, t2, 13.5, color=INK)
+
+
+def dev_flow(d):
+    f = Fig(d["name"], 1320, 740)
+    title2(f, d["ttl"], d["sub"])
+    my, mh = 108, 128
+    f.rect(40, my, 1240, mh, MEMBAND, MEMBAND_E, 14, 1.5)
+    f.text(60, my + 30, d["mem"], 16, weight=700, color=MEM)
+    iy = my + 64
+    cells(f, 80, iy, 2, 12, CMP, cs=12, fn=lambda i, j: .2 + .7 * (((i * 7 + j * 13) % 11) / 10))
+    f.text(80, iy - 12, "점수", 14.5, weight=700, color=CMP)
+    cells(f, 270, iy, 2, 9, IDX, cs=12, a=.9)
+    f.text(270, iy - 12, "고른 위치", 14.5, weight=700, color=IDX)
+    kx = 470
+    hot = {0: 1, 2: 3, 3: 0, 5: 2}
+    for p in range(6):
+        for r in range(5):
+            f.rect(kx + p * 62, iy - 2 + r * 8, 52, 5.5, MEM if hot.get(p) == r else "#c9dcf5", rx=1.5)
+    f.text(kx, iy - 12, "KV cache", 14.5, weight=700, color=MEM)
+    t, good = d["tag"]
+    badge(f, kx + 92, iy - 12, t, GOOD_L if good else BAD_L, GOOD if good else BAD, GOOD if good else BAD, size=13)
+    # 칩 띠
+    cy, ch = 290, 424
+    f.rect(40, cy, 1240, ch, BOX, BOX_E, 14, 1.5)
+    f.text(60, cy + 30, "칩", 16, weight=700)
+    for x in (392, 902):
+        f.line(x, cy + 50, x, cy + ch - 18, GRAY_M, 1.2, "5 5")
+    for x, s_ in ((60, "③ top-k"), (412, "④ 모아 오기"), (918, "⑤ attention")):
+        badge(f, x, cy + 78, s_, INK, INK, WHITE, size=13.5)
+    # ③
+    (ul, uk), meth, msub, r3 = d["topk"]
+    py = cy + 168
+    w = unit(f, 170, py, ul, uk, "middle", 15)
+    arrow(f, 160, my + mh + 2, 160, py - 23, CMP, 2.4)
+    route(f, [(170 + w / 2 + 2, py - 8), (300, py - 8), (300, my + mh + 4)], IDX, 2.2)
+    f.text(170, py + 46, meth, 16, "middle", 700)
+    f.text(170, py + 70, msub, 13.5, "middle", 400, MUTED)
+    res_box(f, 60, cy + 314, 316, r3)
+    # ④
+    iss, isub, cmd, csub, bad, r4 = d["gather"]
+    route(f, [(350, my + mh + 4), (350, cy + 186), (416, cy + 186)], IDX, 2.2)
+    f.text(420, cy + 124, "④-1 · ④-2", 13, color=MUTED)
+    f.rect(420, cy + 132, 164, 106, GRAY_L, GRAY_M, 12, 1.5)
+    f.text(436, cy + 162, iss, 16, weight=700)
+    for k, s_ in enumerate(isub):
+        f.text(436, cy + 188 + k * 22, s_, 13.5)
+    arrow(f, 588, cy + 172, 616, cy + 172, INK, 1.8)
+    f.text(622, cy + 136, "④-3", 13, color=MUTED)
+    for k in range(3):
+        o = (2 - k) * 5
+        f.rect(622 + o, cy + 156 - o, 52, 32, WHITE, INK, 5, 1.4)
+    f.text(648, cy + 177, "명령", 14, "middle", 700)
+    f.text(652, cy + 222, cmd, 15.5, "middle", 700, BAD if bad else INK)
+    f.text(652, cy + 244, csub, 13, "middle", 400, MUTED)
+    arrow(f, 684, cy + 172, 742, cy + 172, INK, 1.8)
+    dw = dma(f, 748, cy + 178)
+    dc = 748 + dw / 2
+    for p, r in hot.items():
+        f.line(kx + p * 62 + 26, iy + r * 8 + 1, dc, cy + 156, MEM, 1.6)
+    arrow(f, dc, cy + 186, dc, cy + 236, MEM, 2.2)
+    f.rect(dc - 66, cy + 240, 132, 70, WHITE, BOX_E, 10, 1.4)
+    f.text(dc - 54, cy + 260, "버퍼 (④-4)", 13.5, weight=700)
+    cells(f, dc - 52, cy + 270, 3, 9, MEM, cs=10, a=.9)
+    res_box(f, 412, cy + 314, 474, r4)
+    bx = dc + 66
+    # ⑤
+    split, r5 = d["attn"]
+    if not split:
+        f.rect(918, cy + 124, 344, 120, WHITE, INK, 12, 1.5)
+        f.text(934, cy + 148, "같은 코어 안", 13.5, color=MUTED)
+        x = 940
+        xs = []
+        for k, (s_, kk) in enumerate((("QKᵀ", "mat"), ("softmax", "vec"), ("PV", "mat"))):
+            w_ = unit(f, x, cy + 200, s_, kk, "start", 15)
+            xs.append((x, w_))
+            if k:
+                arrow(f, x - 30, cy + 192, x - 4, cy + 192, INK, 1.8)
+            x += w_ + 34
+        route(f, [(bx, cy + 275), (906, cy + 275), (906, cy + 192), (936, cy + 192)], MEM, 2.2)
+        pv = xs[2][0] + xs[2][1] / 2
+    else:
+        boxes = ((958, 86, "행렬 코어", "QKᵀ", "mat"), (1060, 106, "벡터 코어", "softmax", "vec"),
+                 (1182, 86, "행렬 코어", "PV", "mat"))
+        for x0, bw, bn, s_, kk in boxes:
+            f.rect(x0, cy + 150, bw, 96, WHITE, INK, 10, 1.5)
+            f.text(x0 + 9, cy + 172, bn, 13, weight=700)
+            unit(f, x0 + bw / 2, cy + 222, s_, kk, "middle", 14)
+        top = my + mh - 8
+        for k, lab in enumerate(("점수", "확률")):
+            xa = boxes[k][0] + boxes[k][1] - 12
+            xb = boxes[k + 1][0] + 18
+            route(f, [(xa, cy + 148), (xa, top), (xb, top), (xb, cy + 148)], BAD, 2.2)
+            f.text((xa + xb) / 2, top - 8, lab, 13.5, "middle", 700, BAD)
+        route(f, [(bx, cy + 275), (934, cy + 275), (934, cy + 214), (956, cy + 214)], MEM, 2.2)
+        pv = 1182 + 64
+    ox = min(pv - 42, 1176)
+    cells(f, ox, iy, 2, 7, CMP, cs=12, a=.9)
+    f.text(ox, iy - 12, "출력", 14.5, weight=700, color=CMP)
+    arrow(f, pv, cy + (180 if not split else 148), pv, my + mh + 4, CMP, 2.4)
+    res_box(f, 922, cy + 314, 338, r5)
+    save(f)
+
+
+def d_flows():
+    for d in DEVS:
+        dev_flow(d)
+
+
+ALL = [x01_need, x05_hw, x07_topk, x02_gather, x03_attn, x04_summary, x06_gather_flow,
+       x08_topk_flow, x09_attn_flow, d_flows]
 
 if __name__ == "__main__":
     keys = sys.argv[1:]
