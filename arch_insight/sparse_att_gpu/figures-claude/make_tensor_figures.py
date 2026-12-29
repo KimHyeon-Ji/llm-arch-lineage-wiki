@@ -823,48 +823,58 @@ def e06c_candidates():
 
 
 def e07a_issuers():
+    # ⑤ B (e08b)처럼 줄마다 누가 일하는지 적음. 명령을 내는 곳 = 주소 계산 · 복사 명령을 맡는 실행 단위
+    # (GPU는 스레드, TPU · Ascend는 코어마다 스칼라 유닛 1개 · 행렬 · 벡터 유닛은 복사 명령을 못 냄)
     f = Fig("e07a-issuers", 1200, 460)
     title2(f, "④ A. 명령을 내는 곳의 수 — 여러 곳이 나눠 내면 금방 끝남",
-           "가로 = 시간 · 칸 = 행 1개의 주소 계산과 복사 명령 · 그림은 고른 행 16개")
-    x0, bw, g = 400, 30, 2
+           "명령을 내는 곳 = 행마다 주소를 계산하고 복사 명령을 내는 실행 단위 · 가로 = 시간 · 칸 = 행 1개의 주소 계산과 명령 · 고른 행 16개")
+    x0, bw, g, lh = 420, 30, 2, 30
     y = 112
-    row(f, y, 176, "4곳이 나눠 내면", "곳마다 4행씩 동시에 냄")
+    row(f, y, 176, "여러 곳이 나눠 내면", "예: GPU의 스레드")
     for k in range(4):
+        f.text(x0 - 14, y + 41 + k * lh, f"스레드 {k + 1}", 13, "end", 600, MUTED)
         for i in range(4):
-            blk(f, x0 + i * (bw + g), y + 22 + k * 30, bw, GRAY_L, GRAY_M, h=24)
+            blk(f, x0 + i * (bw + g), y + 22 + k * lh, bw, GRAY_L, GRAY_M, h=24)
     span(f, x0, x0 + 4 * (bw + g) - g, y + 156, "금방 끝남", True)
     y2 = y + 176 + 16
-    row(f, y2, 104, "1곳이 모두 내면", "1행씩 차례로 냄")
+    row(f, y2, 116, "1곳이 모두 내면", "예: TPU · Ascend의 스칼라 유닛")
+    f.text(x0 - 14, y2 + 41, "스칼라 유닛", 13, "end", 600, MUTED)
     for i in range(16):
         blk(f, x0 + i * (bw + g), y2 + 22, bw, GRAY_L, GRAY_M, h=24)
-    span(f, x0, x0 + 16 * (bw + g) - g, y2 + 80, "오래 걸림", False)
-    f.h = y2 + 104 + 24
+    f.text(x0 - 14, y2 + 41 + lh, "행렬 · 벡터 유닛", 13, "end", 600, MUTED)
+    blk(f, x0, y2 + 22 + lh, 16 * (bw + g) - g, WHITE, GRAY_M, "복사 명령은 못 냄", h=24, dash="5 4", col=MUTED)
+    span(f, x0, x0 + 16 * (bw + g) - g, y2 + 96, "오래 걸림", False)
+    f.h = y2 + 116 + 24
     save(f)
 
 
 def e07b_rows():
-    f = Fig("e07b-rows", 1200, 400)
-    title2(f, "④ B. 명령 1개가 옮기는 행 수 — 여러 행을 한 번에 옮기면 명령 수가 줄어듦",
-           "줄무늬 = 메모리의 KV 행 · 진한 파랑 = 고른 행 · 선 = 명령이 옮기는 행")
-    y, h = 112, 256
-    (lx, w), (rx, _) = two(f, y, h, ["명령 1개가 여러 행을 옮기면", "명령 1개가 1행만 옮기면"])
-    rn, sel = 16, (1, 6, 9, 14)
-    mw = w - 80
-    step = mw / rn
-    for x in (lx, rx):
-        f.rect(x + 28, y + 56, mw + 24, 60, MEMBAND, MEMBAND_E, 10, 1.3)
-        for i in range(rn):
-            f.rect(x + 40 + i * step + 4, y + 64, step - 8, 44, MEM if i in sel else "#c9dcf5", "none", 3)
-    cx = lx + w / 2
-    blk(f, cx - 50, y + 166, 100, WHITE, INK, "명령 1개", h=32)
-    for i in sel:
-        f.line(cx, y + 166, lx + 40 + (i + .5) * step, y + 110, MEM, 1.8)
-    res(f, cx, y + h - 18, "명령 수가 줄어듦", True, "middle")
-    for k, i in enumerate(sel):
-        bxc = rx + 40 + (k + .5) * mw / 4
-        blk(f, bxc - 34, y + 166, 68, WHITE, INK, "명령", h=32)
-        f.line(bxc, y + 166, rx + 40 + (i + .5) * step, y + 110, MEM, 1.8)
-    res(f, rx + w / 2, y + h - 18, "행마다 명령 1개 · 명령마다 고정 시간", False, "middle")
+    # 명령을 내는 곳 1곳 기준. 명령마다 같은 시간이 들고 차례로 냄 → 1행씩 옮기면 명령 시간이 행 수만큼 쌓임
+    # 옮기는 양(파랑 4칸)은 두 경우가 같음
+    f = Fig("e07b-rows", 1200, 440)
+    title2(f, "④ B. 명령 1개가 옮기는 행 수 — 1행씩 옮기면 명령을 행 수만큼 차례로 내야 함",
+           "명령을 내는 곳 1곳 · 가로 = 시간 · 회색 = 명령 1개 (주소 · 크기를 적어 넘김, 명령마다 같은 시간) · 파랑 = 행을 옮김")
+    x0, cw, rw, g = 460, 106, 44, 4
+    y = 112
+    row(f, y, 140, "명령 1개가 4행을 옮기면", "명령 1번으로 4행")
+    f.text(x0 - 14, y + 43, "명령을 내는 곳", 14, "end", 700, INK)
+    f.text(x0 - 14, y + 81, "복사 장치", 14, "end", 700, MEM)
+    blk(f, x0, y + 24, cw, GRAY_L, GRAY_M, "명령 (4행)")
+    for i in range(4):
+        blk(f, x0 + cw + g + i * (rw + g), y + 62, rw, MEM_L, MEM, f"행 {i + 1}")
+    span(f, x0, x0 + cw + g + 4 * (rw + g) - g, y + 116, "금방 끝남", True)
+    y2 = y + 140 + 16
+    row(f, y2, 140, "명령 1개가 1행만 옮기면", "옮기는 양은 같고 명령만 4번")
+    f.text(x0 - 14, y2 + 43, "명령을 내는 곳", 14, "end", 700, INK)
+    f.text(x0 - 14, y2 + 81, "복사 장치", 14, "end", 700, MEM)
+    for i in range(4):
+        blk(f, x0 + i * (cw + g), y2 + 24, cw, GRAY_L, GRAY_M, f"명령 {i + 1}")
+        blk(f, x0 + (i + 1) * (cw + g), y2 + 62, rw, MEM_L, MEM, f"행 {i + 1}")
+        if i < 3:  # 복사 장치는 다음 명령이 올 때까지 기다림
+            blk(f, x0 + (i + 1) * (cw + g) + rw + g, y2 + 62, cw - rw - g, WHITE, GRAY_M, "기다림",
+                dash="4 3", col=MUTED)
+    span(f, x0, x0 + 4 * (cw + g) + rw, y2 + 116, "명령 수만큼 오래 걸림", False)
+    f.h = y2 + 140 + 24
     save(f)
 
 
