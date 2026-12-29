@@ -38,6 +38,21 @@ import make_tensor_figures as mt  # noqa: E402
 
 SEL = (1, 4, 6)          # 흩어진 KV 행 그림에서 고른 행
 
+# 연산별 정리 (ops-claude/04) 사본: x20 ~ x23을 같은 그림으로 그리되, 요소 이름을 그 문서의 말로 씀
+# (명령 발행 유닛 수 · 명령당 이동 행 수 · 최소 읽기 단위 · attention 계산과의 겹침) → make_ops_figures.py가 OPS = True로 부름
+OPS = False
+OPS_FILES = {"x20-gather-a": "p4a-devices", "x21-gather-b": "p4b-devices", "x22-gather-c": "p4c-devices",
+             "x23-gather-d": "p4d-devices"}
+
+
+def op(base, ops):
+    """디바이스별 문서의 글 (base) · 연산별 정리 사본의 글 (ops)."""
+    return ops if OPS else base
+
+
+def oname(name):
+    return OPS_FILES.get(name, name) if OPS else name
+
 
 # ---------------------------------------------------------------- x03 ⑤ attention
 def x03_attn():
@@ -352,9 +367,11 @@ def span(f, x1, x2, y, s, color):
 
 
 def x20_gather_a():
-    f = Fig("x20-gather-a", 1320, 572)
-    title2(f, "고른 KV 읽기 A. 명령을 내는 곳 — 나눠서 동시에 하면 금방 끝남",
-           "고른 위치 2,048개마다 행 번호를 찾고, 주소를 계산하고, 복사 명령을 냄 · 가로 = 시간")
+    f = Fig(oname("x20-gather-a"), 1320, 572)
+    title2(f, op("고른 KV 읽기 A. 명령을 내는 곳 — 나눠서 동시에 하면 금방 끝남",
+                 "명령 발행 유닛 수 — GPU는 SM 32개가 나눠 발행하고, 다른 디바이스는 1개가 차례로 발행함"),
+           op("고른 위치 2,048개마다 행 번호를 찾고, 주소를 계산하고, 복사 명령을 냄 · 가로 = 시간",
+              "고른 위치 2,048개마다 행 번호를 찾고, 주소를 계산하고, 복사 명령을 발행함 · 가로 = 시간"))
     tx, cw = 360, 25
     f.text(64, 132, "고른 위치 2,048개", 15, weight=700, color=IDX)
     f.text(64, 152, "64개씩 32묶음 (숫자 = 묶음)", 13, color=MUTED)
@@ -373,18 +390,20 @@ def x20_gather_a():
         chunk(f, tx, ly, i + 1)
     f.text(tx - 30, y0 + 18 + 6 * 24 + 8, "⋮", 15, "middle", 700, MUTED)
     f.line(tx + cw + 3, y0 + 10, tx + cw + 3, y0 + 204, GOOD, 2, "5 4")
-    badge(f, tx + 90, y0 + 112, "32곳이 동시에 하니까, 1묶음 시간이면 끝남", GOOD_L, GOOD, GOOD, "start", 15)
+    badge(f, tx + 90, y0 + 112, op("32곳이 동시에 하니까, 1묶음 시간이면 끝남", "SM 32개가 동시에 발행해서, 1묶음 시간이면 끝남"),
+          GOOD_L, GOOD, GOOD, "start", 15)
     # TPU · Ascend · Trainium2 — 1곳이 32묶음을 차례로
     y1 = 402
     f.rect(40, y1, 1240, 150, WHITE, BOX_E, 14, 1.3)
     f.text(64, y1 + 40, "TPU · Ascend · Trainium2", 19, weight=700)
-    f.text(64, y1 + 66, "기본 동작: 코어마다 1곳이 차례로 함", 14, color=MUTED)
+    f.text(64, y1 + 66, op("기본 동작: 코어마다 1곳이 차례로 함", "기본 동작: 유닛 1개가 차례로 발행"), 14, color=MUTED)
     for i in range(32):
         chunk(f, tx + i * cw, y1 + 22, i + 1)
     f.line(tx + 800 + 3, y1 + 10, tx + 800 + 3, y1 + 140, BAD, 2, "5 4")
     f.rect(tx, y1 + 58, 3.2, 20, MEM, rx=1)
     f.text(tx + 12, y1 + 73, "같은 양의 데이터를 옮기는 시간은 약 0.4 µs (TPU)", 13, "start", 700, MEM)
-    badge(f, tx, y1 + 122, "1곳이 2,048번 차례로 → 약 50 ns × 2,048 = 약 100 µs (TPU)", BAD_L, BAD, BAD, "start", 15)
+    badge(f, tx, y1 + 122, op("1곳이", "유닛 1개가") + " 2,048번 차례로 → 약 50 ns × 2,048 = 약 100 µs (TPU)",
+          BAD_L, BAD, BAD, "start", 15)
     save(f)
 
 
@@ -414,14 +433,16 @@ def tag(f, x, y, n):
 
 
 def x21_gather_b():
-    f = Fig("x21-gather-b", 1320, 760)
-    title2(f, "고른 KV 읽기 B. 명령 1개가 옮기는 행 수 — 여러 행을 한 번에 옮기면 명령이 줄어듦",
+    f = Fig(oname("x21-gather-b"), 1320, 760)
+    title2(f, op("고른 KV 읽기 B. 명령 1개가 옮기는 행 수 — 여러 행을 한 번에 옮기면 명령이 줄어듦",
+                 "명령당 이동 행 수 — GPU는 명령 1개로 흩어진 4행을, TPU · Ascend는 1행을 옮김"),
            "고른 행을 칩 버퍼로 옮기는 명령 · 줄무늬 = 메모리의 KV cache (페이지 6개) · 진한 파랑 = 이번 명령이 옮기는 행")
     panels = [
         (108, 236, WHITE, "GPU B200", "SM 안 복사 장치 (TMA)", "명령 1개 = 4행", "값 부분 64행 = 명령 16개", GOOD,
          {0: 1, 2: 3, 3: 0, 5: 2}, ["행 58,085", "행 1,203", "행 90,117", "행 7,450"], "스레드 1개가 씀", 8, 4,
-         (GOOD_L, GOOD, "명령 1개로 흩어진 4행을 모아 옴", "명령을 낸 스레드는 기다리지 않고 다음 명령을 씀")),
-        (358, 190, WHITE, "TPU · Ascend", "기본 동작: 스칼라 코어가 냄", "명령 1개 = 1행", "2,048행 = 명령 2,048개", BAD,
+         (GOOD_L, GOOD, "명령 1개로 흩어진 4행을 모아 옴",
+          op("명령을 낸 스레드는 기다리지 않고 다음 명령을 씀", "스레드는 기다리지 않고 다음 명령을 발행함"))),
+        (358, 190, WHITE, "TPU · Ascend", op("기본 동작: 스칼라 코어가 냄", "기본 동작: 스칼라 코어가 발행"), "명령 1개 = 1행", "2,048행 = 명령 2,048개", BAD,
          {2: 3}, ["행 58,085"], "스칼라 코어가 씀", 4, 1,
          (BAD_L, BAD, "명령 1개로 1행만 옮김", "TPU는 명령 1개에 약 50 ns → 2,048개면 약 100 µs")),
         (562, 180, BOX, "대응: 페이지째로 읽음", "TPU용 sglang-jax", "명령 1개 = 페이지 1개", "명령 수 = 읽는 페이지 수", GOOD,
@@ -467,8 +488,9 @@ def x21_gather_b():
 
 
 def x22_gather_c():
-    f = Fig("x22-gather-c", 1320, 672)
-    title2(f, "고른 KV 읽기 C. 최소 읽기 단위 — 행(656 B)보다 작으면 필요한 만큼만 읽음",
+    f = Fig(oname("x22-gather-c"), 1320, 672)
+    title2(f, op("고른 KV 읽기 C. 최소 읽기 단위 — 행(656 B)보다 작으면 필요한 만큼만 읽음",
+                 "최소 읽기 단위 — GPU는 거의 더 읽지 않고, TPU · Ascend는 1.6 ~ 2.3배를 읽음"),
            "행 1개(656 B)를 읽을 때 실제로 읽는 양 · 가로 = 바이트 · 진한 파랑 = 필요한 656 B · 회색 칸 = 한 번에 읽는 최소 크기")
     x0, k_ = 380, 860 / 4096
     for kb in range(5):
@@ -510,14 +532,8 @@ def lane(f, x, y, w, fill, stroke, s=None, col=INK):
         f.text(x + w / 2, y + 18, s, 13, "middle", 700, col)
 
 
-def x23_gather_d():
-    f = Fig("x23-gather-d", 1320, 708)
-    title2(f, "고른 KV 읽기 D. attention 계산과 겹치기 — 겹치면 둘 중 긴 쪽 시간만 걸림",
-           "읽기 = 다음 타일의 고른 KV 읽기 · 계산 = 지금 타일의 attention 계산 · 가로 = 시간")
-    tx, aw, cw = 380, 56, 84
-    # 1) 숨는다는 뜻 — 겹치지 않으면 · 겹치면 (GPU)
-    y = 108
-    f.rect(40, y, 1240, 236, WHITE, BOX_E, 14, 1.3)
+def x23_meaning(f, y, tx, aw, cw):
+    """x23 첫 칸 (디바이스별 문서) — 숨는다는 뜻: 겹치지 않으면 · 겹치면 (GPU)."""
     f.text(64, y + 40, "숨는다는 뜻", 19, weight=700)
     f.text(64, y + 66, "읽기가 계산보다 짧으면", 14, color=MUTED)
     f.text(64, y + 88, "읽기 시간이 전체 시간에", 14, color=MUTED)
@@ -537,22 +553,51 @@ def x23_gather_d():
         lane(f, tx + aw + t * cw, yy + 32, cw, GRAY_L, GRAY_M, f"계산 {t + 1}")
     span(f, tx, tx + aw + 3 * cw, yy + 76, "전체 ≈ 계산 시간 (읽기는 숨음)", GOOD)
     res_box(f, 900, y + 118, 360, (GOOD_L, GOOD, "GPU는 버퍼 2개로 겹침", "다음 타일을 읽는 동안 지금 타일을 계산함"))
-    # 2) TPU — ④가 훨씬 길어서 겹쳐도 드러남
-    y = 358
+
+
+def x23_gather_d():
+    # OPS 사본은 첫 칸을 GPU만 그림 (겹치지 않는 경우는 바로 앞 개념 그림 p2b-overlap에 있음)
+    h1 = 132 if OPS else 236
+    y2 = 108 + h1 + 14
+    y3 = y2 + 172
+    f = Fig(oname("x23-gather-d"), 1320, y3 + 178)
+    title2(f, op("고른 KV 읽기 D. attention 계산과 겹치기 — 겹치면 둘 중 긴 쪽 시간만 걸림",
+                 "attention 계산과의 겹침 — GPU는 읽기가 숨고, TPU는 겹쳐도 드러남"),
+           "읽기 = 다음 타일의 고른 KV 읽기 · 계산 = 지금 타일의 attention 계산 · 가로 = 시간")
+    tx, aw, cw = 380, 56, 84
+    y = 108
+    f.rect(40, y, 1240, h1, WHITE, BOX_E, 14, 1.3)
+    if OPS:     # 1) GPU — 버퍼 2개로 겹쳐서 읽기가 숨음
+        f.text(64, y + 40, "GPU B200", 19, weight=700)
+        f.text(64, y + 66, "읽기가 계산보다 짧아서", 14, color=MUTED)
+        f.text(64, y + 88, "읽기 시간이 전체 시간에", 14, color=MUTED)
+        f.text(64, y + 110, "더해지지 않음", 14, color=MUTED)
+        yy = y + 22
+        f.text(tx - 14, yy + 18, "읽기", 14, "end", 700)
+        f.text(tx - 14, yy + 50, "계산", 14, "end", 700)
+        for t in range(3):
+            lane(f, tx + (0 if t == 0 else aw + (t - 1) * cw), yy, aw, MEM_L, MEM, f"읽기 {t + 1}")
+            lane(f, tx + aw + t * cw, yy + 32, cw, GRAY_L, GRAY_M, f"계산 {t + 1}")
+        span(f, tx, tx + aw + 3 * cw, yy + 76, "전체 ≈ 계산 시간 (읽기는 숨음)", GOOD)
+        res_box(f, 900, y + 25, 360, (GOOD_L, GOOD, "버퍼 2개로 겹침", "다음 타일을 읽는 동안 지금 타일을 계산함"))
+    else:
+        x23_meaning(f, y, tx, aw, cw)
+    # 2) TPU — 읽기가 훨씬 길어서 겹쳐도 드러남
+    y = y2
     f.rect(40, y, 1240, 158, WHITE, BOX_E, 14, 1.3)
     f.text(64, y + 40, "TPU", 19, weight=700)
     f.text(64, y + 66, "읽기가 계산보다 훨씬 길면", 14, color=MUTED)
     f.text(64, y + 88, "겹쳐도 읽기 시간이 드러남", 14, color=MUTED)
     bw = 560
     f.text(tx - 14, y + 42, "읽기", 15, "end", 700)
-    lane(f, tx, y + 24, bw, BAD_L, BAD, "명령 내기: 2,048번 × 약 50 ns = 약 100 µs", BAD)
+    lane(f, tx, y + 24, bw, BAD_L, BAD, op("명령 내기", "명령 발행") + ": 2,048번 × 약 50 ns = 약 100 µs", BAD)
     f.text(tx - 14, y + 80, "계산", 15, "end", 700)
     for t in range(8):
         f.rect(tx + 34 + t * 70, y + 62, 3, 26, GRAY_M, GRAY_M, 1, 1)
     f.text(tx + bw + 14, y + 80, "attention 계산은 다 합쳐 약 0.25 µs", 14, "start", 700)
     span(f, tx, tx + bw, y + 122, "전체 ≈ 읽기 시간", BAD)
     # 3) HBM 밖 — 2층 앞을 미리 읽어 왕복을 숨김
-    y = 530
+    y = y3
     f.rect(40, y, 1240, 158, WHITE, BOX_E, 14, 1.3)
     f.text(64, y + 40, "HBM 밖 메모리", 19, weight=700)
     f.text(64, y + 66, "읽기 1번 왕복 1 ~ 32 µs", 14, color=MUTED)
