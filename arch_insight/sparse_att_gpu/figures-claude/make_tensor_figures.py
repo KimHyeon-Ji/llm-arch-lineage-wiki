@@ -1,6 +1,7 @@
 """sparse-attention-tensor-dataflow-claude.md 그림 (입문판 · 디바이스 공통) — t01 ~ t08 · e05b ~ e08b.
 t06b (top-k 세기 예시)는 디바이스별 문서(sparse-attention-device-dataflow-claude.md) 2장 top-k 선택에서 씀.
 NAMED = True로 그리면 t06 ~ t08의 사본 x06 ~ x08을 만듦 (디바이스별 문서용 · 단계 번호 대신 연산 이름) → make_device_figures.py
+  같은 방법으로 t04 · t05 · e05b ~ e08b의 사본 p1 ~ p5를 만듦 (연산별 정리 ops-claude/용) → make_ops_figures.py
 
   python make_tensor_figures.py        → 이 폴더에 전부 (*.svg · *.png, PNG는 headless Chrome 2배)
   python make_tensor_figures.py t05    → 이름에 t05가 들어간 그림만
@@ -145,7 +146,11 @@ def fac(f, x, y, letter, s=None, size=15):
 STAGES = ["① 투영", "② 색인 점수", "③ top-k", "④ KV 읽기", "⑤ attention", "⑥ 출력 투영"]
 OPS = ["투영", "색인 점수", "top-k 선택", "고른 KV 읽기", "attention 계산", "출력 투영"]
 NAMED = False      # True = 디바이스별 문서 사본: 단계 번호 대신 연산 이름 · 파일 이름은 아래 표
-NAMED_FILES = {"t06-topk": "x06-op-topk", "t07-gather": "x07-op-gather", "t08-attn": "x08-op-attn"}
+NAMED_FILES = {"t06-topk": "x06-op-topk", "t07-gather": "x07-op-gather", "t08-attn": "x08-op-attn",      # 디바이스별 문서
+               "t04-proj": "p1-op-proj", "t05-index": "p2-op-index",                                  # 연산별 정리 (ops-claude/)
+               "e05b-overlap": "p2b-overlap", "e05c-units": "p2c-units", "e06a-select": "p3a-select",
+               "e06c-candidates": "p3c-candidates", "e07a-issuers": "p4a-issuers", "e07b-rows": "p4b-rows",
+               "e07c-read-unit": "p4c-read-unit", "e08b-split": "p5b-split"}
 GROUP = ["n", "s", "s", "r", "n", "n"]          # n = dense와 같음 · s = sparse가 더함 · r = 읽는 방식이 바뀜
 PALE = {"n": (BOX, BOX_E), "s": (IDX_L, "#9fdcc3"), "r": (HL, HL_E)}
 
@@ -187,11 +192,16 @@ def nm(numbered, named):
     return named if NAMED else numbered
 
 
+def fname(name):
+    """그림 파일 이름. NAMED면 사본 이름 (NAMED_FILES)."""
+    return NAMED_FILES.get(name, name) if NAMED else name
+
+
 def frame(name, ttl, sub, cur, mh, ch, gap=84, w=1200):
     """단계 그림 틀. 반환 = (Fig, 메모리 띠 위, 칩 띠 위)."""
     my = 160
     cy = my + mh + gap
-    f = Fig(NAMED_FILES.get(name, name) if NAMED else name, w, cy + ch + 26)
+    f = Fig(fname(name), w, cy + ch + 26)
     title2(f, ttl, sub)
     stage_map(f, 102, cur)
     f.rect(40, my, w - 80, mh, MEMBAND, MEMBAND_E, 14, 1.5)
@@ -345,8 +355,9 @@ def t03_map():
 
 # ---------------------------------------------------------------- t04 ① 투영
 def t04_proj():
-    f, my, cy = frame("t04-proj", "① 투영 — 가중치를 읽어 쿼리를 만들고, 새 행 2개를 저장함",
-                      "DSA · 층 1개 · 새 토큰 1개 · ⑥ 출력 투영도 같은 모양 (가중치 134 MB 읽기)", 0, 172, 222)
+    f, my, cy = frame("t04-proj", nm("① 투영", "투영") + " — 가중치를 읽어 쿼리를 만들고, 새 행 2개를 저장함",
+                      nm("DSA · 층 1개 · 새 토큰 1개 · ⑥ 출력 투영도 같은 모양 (가중치 134 MB 읽기)",
+                         "DSA · 층 1개 · 새 토큰 1개 · 출력 투영도 같은 모양 (가중치 134 MB 읽기)"), 0, 172, 222)
     gy = my + 52
     f.text(250, gy - 12, "가중치", 16, weight=700, color=WG)
     cells(f, 250, gy, 7, 12, WG, cs=13, a=.5)
@@ -367,19 +378,25 @@ def t04_proj():
     for (y, r, c, col, a) in outs:
         cells(f, 452, y, r, c, col, cs=11, a=a)
         arrow(f, px, cy + 118, 446, y + r * 11 / 2, INK, 1.4)
-    f.text(576, cy + 78, "쿼리 q → ⑤", 15, weight=700, color=CMP)
-    f.text(521, cy + 125, "색인 q → ②", 15, weight=700, color=IDX)
+    if NAMED:    # 연산 이름은 길어서 2줄 (오른쪽의 KV 행 쓰기 선을 넘지 않게)
+        f.text(576, cy + 70, "쿼리 q", 15, weight=700, color=CMP)
+        f.text(576, cy + 90, "→ attention", 15, weight=700, color=CMP)
+        f.text(521, cy + 125, "색인 q → 색인 점수", 15, weight=700, color=IDX)
+    else:
+        f.text(576, cy + 78, "쿼리 q → ⑤", 15, weight=700, color=CMP)
+        f.text(521, cy + 125, "색인 q → ②", 15, weight=700, color=IDX)
     route(f, [(566, cy + 152.5), (711, cy + 152.5), (711, gy + 96)], MEM, 2.6)
     route(f, [(500, cy + 186.5), (926, cy + 186.5), (926, gy + 96)], IDX, 2.6)
     f.text(723, my + 216, "KV 행 쓰기 656 B", 15, weight=700, color=MEM)
     f.text(938, my + 216, "색인 키 행 쓰기 132 B", 15, weight=700, color=IDX)
-    traits(f, [('메모리 → 칩 (읽기)', '가중치 85 MB · 이어서'), ('칩 → 메모리 (쓰기)', '새 행 788 B'), ('읽은 1 B당 계산', '약 2번 × 요청 수'), ('여러 코어에 나누면', '합칠 일 없음')])
+    traits(f, [('메모리 → 칩 (읽기)', '가중치 85 MB · 이어서'), ('칩 → 메모리 (쓰기)', '새 행 788 B'),
+               ('읽은 1 B당 계산', nm('약 2번 × 요청 수', '약 2번 × 쿼리 수')), ('여러 코어에 나누면', '합칠 일 없음')])
     save(f)
 
 
 # ---------------------------------------------------------------- t05 ② 색인 점수
 def t05_index():
-    f, my, cy = frame("t05-index", "② 색인 점수 — 색인 키를 처음부터 끝까지 이어서 읽어, 토큰마다 점수 1개를 만듦",
+    f, my, cy = frame("t05-index", nm("② 색인 점수", "색인 점수") + " — 색인 키를 처음부터 끝까지 이어서 읽어, 토큰마다 점수 1개를 만듦",
                       "DSA · 문맥 128K · 빨간 글자 = 처리 시간에 영향을 주는 요소",
                       1, 196, 238, gap=120)
     ty = my + 78
@@ -704,9 +721,10 @@ def strip(f, x, y, vals, cs, h, color=CMP):
 
 
 def e05b_overlap():
-    f = Fig("e05b-overlap", 1200, 420)
-    title2(f, "② B. 다음 타일 읽기와 겹치기 — 겹치면 긴 쪽 시간만 걸림",
-           "가로 = 시간 · 파랑 = 타일 읽기 · 주황 = 타일 계산 · ④와 ⑤ 사이도 같은 원리임 (④ D)")
+    f = Fig(fname("e05b-overlap"), 1200, 420)
+    title2(f, nm("② B. ", "") + "다음 타일 읽기와 겹치기 — 겹치면 긴 쪽 시간만 걸림",
+           nm("가로 = 시간 · 파랑 = 타일 읽기 · 주황 = 타일 계산 · ④와 ⑤ 사이도 같은 원리임 (④ D)",
+              "가로 = 시간 · 파랑 = 타일 읽기 · 주황 = 타일 계산 · 고른 KV 읽기와 attention 계산 사이도 같은 원리임"))
     x0, R, C, g, n = 400, 78, 52, 4, 4
     y = 112
     row(f, y, 140, "겹치면", "읽는 동안 앞 타일을 계산함")
@@ -730,9 +748,10 @@ def e05b_overlap():
 
 
 def e05c_units():
-    f = Fig("e05c-units", 1200, 400)
-    title2(f, "② C · ⑤ A. 행렬 ↔ 벡터 유닛의 위치 — 같은 코어에 있으면 중간 결과가 칩 안에서 넘어감",
-           "중간 결과 = ②의 head별 점수 · ⑤의 점수와 확률")
+    f = Fig(fname("e05c-units"), 1200, 400)
+    title2(f, nm("② C · ⑤ A. ", "") + "행렬 ↔ 벡터 유닛의 위치 — 같은 코어에 있으면 중간 결과가 칩 안에서 넘어감",
+           nm("중간 결과 = ②의 head별 점수 · ⑤의 점수와 확률",
+              "중간 결과 = 색인 점수의 head별 점수 · attention 계산의 점수와 확률"))
     y, h = 112, 264
     (lx, w), (rx, _) = two(f, y, h, ["같은 코어에 있으면", "다른 코어에 있으면"])
     cy, ch, my = y + 58, 92, y + 176
@@ -764,8 +783,8 @@ def e05c_units():
 
 
 def e06a_select():
-    f = Fig("e06a-select", 1200, 460)
-    title2(f, "③ A. 고르는 방법 — 세면 점수를 몇 번만 훑고, 정렬하면 비교를 여러 단계 반복함",
+    f = Fig(fname("e06a-select"), 1200, 460)
+    title2(f, nm("③ A. ", "") + "고르는 방법 — 세면 점수를 몇 번만 훑고, 정렬하면 비교를 여러 단계 반복함",
            "점수 중 큰 k개를 고르는 두 방법 · 그림은 점수 10개에서 큰 3개 · 진할수록 큰 점수 · 초록 = 고른 것")
     y, h = 112, 320
     (lx, w), (rx, _) = two(f, y, h, ["세기", "정렬"])
@@ -807,8 +826,8 @@ def e06a_select():
 
 
 def e06c_candidates():
-    f = Fig("e06c-candidates", 1200, 420)
-    title2(f, "③ C. 한 번에 다루는 후보 수 — 한도가 작으면 나눠 고른 뒤 한 번 더 고름",
+    f = Fig(fname("e06c-candidates"), 1200, 420)
+    title2(f, nm("③ C. ", "") + "한 번에 다루는 후보 수 — 한도가 작으면 나눠 고른 뒤 한 번 더 고름",
            "후보 = 점수 전체 · 진할수록 큰 점수 · 초록 = 고른 k개")
     y, h = 112, 276
     (lx, w), (rx, _) = two(f, y, h, ["후보를 한 번에 다루면", "한도가 작으면"])
@@ -840,8 +859,8 @@ def e06c_candidates():
 def e07a_issuers():
     # ⑤ B (e08b)처럼 줄마다 누가 일하는지 적음. 명령을 내는 곳 = 주소 계산 · 복사 명령을 맡는 실행 단위
     # (GPU는 스레드, TPU · Ascend는 코어마다 스칼라 유닛 1개 · 행렬 · 벡터 유닛은 복사 명령을 못 냄)
-    f = Fig("e07a-issuers", 1200, 460)
-    title2(f, "④ A. 명령을 내는 곳의 수 — 여러 곳이 나눠 내면 금방 끝남",
+    f = Fig(fname("e07a-issuers"), 1200, 460)
+    title2(f, nm("④ A. ", "") + "명령을 내는 곳의 수 — 여러 곳이 나눠 내면 금방 끝남",
            "명령을 내는 곳 = 행마다 주소를 계산하고 복사 명령을 내는 실행 단위 · 가로 = 시간 · 칸 = 행 1개의 주소 계산과 명령 · 고른 행 16개")
     x0, bw, g, lh = 420, 30, 2, 30
     y = 112
@@ -866,8 +885,8 @@ def e07a_issuers():
 def e07b_rows():
     # 명령을 내는 곳 1곳 기준. 명령마다 같은 시간이 들고 차례로 냄 → 1행씩 옮기면 명령 시간이 행 수만큼 쌓임
     # 옮기는 양(파랑 4칸)은 두 경우가 같음
-    f = Fig("e07b-rows", 1200, 440)
-    title2(f, "④ B. 명령 1개가 옮기는 행 수 — 1행씩 옮기면 명령을 행 수만큼 차례로 내야 함",
+    f = Fig(fname("e07b-rows"), 1200, 440)
+    title2(f, nm("④ B. ", "") + "명령 1개가 옮기는 행 수 — 1행씩 옮기면 명령을 행 수만큼 차례로 내야 함",
            "명령을 내는 곳 1곳 · 가로 = 시간 · 회색 = 명령 1개 (주소 · 크기를 적어 넘김, 명령마다 같은 시간) · 파랑 = 행을 옮김")
     x0, cw, rw, g = 460, 106, 44, 4
     y = 112
@@ -896,8 +915,8 @@ def e07b_rows():
 def e07c_read_unit():
     # 메모리는 최소 읽기 단위로만 내줌 → 행이 걸친 단위를 통째로 읽고, 행 밖 부분(회색)은 버림
     # 위 줄 = 메모리 (세로선 = 단위 경계) · 아래 줄 = 실제로 읽는 양 (길수록 오래 걸림) · 고른 행 3개는 흩어져 있음
-    f = Fig("e07c-read-unit", 1200, 480)
-    title2(f, "④ C. 최소 읽기 단위 — 단위가 크면 행 밖 부분까지 읽고 버림",
+    f = Fig(fname("e07c-read-unit"), 1200, 480)
+    title2(f, nm("④ C. ", "") + "최소 읽기 단위 — 단위가 크면 행 밖 부분까지 읽고 버림",
            "최소 읽기 단위 = 메모리가 한 번에 내주는 가장 작은 크기 · 파랑 = 고른 행 · 회색 = 함께 읽고 버리는 부분")
     x0, L, rw, g, rh = 420, 512, 84, 4, 26
     starts = (36, 196, 380)
@@ -933,9 +952,11 @@ def e07c_read_unit():
 
 
 def e08b_split():
-    f = Fig("e08b-split", 1200, 520)
-    title2(f, "⑤ B. 나눠 맡기 · 합치기 — 요청이 적으면 나눠서 빨리 끝내고, 마지막에 합침",
-           "요청 1개만 있을 때 · 가로 = 시간 · 칸 = 타일 1개의 계산 · 요청이 코어보다 많으면 코어마다 요청 1개를 맡아 나눌 일이 없음")
+    f = Fig(fname("e08b-split"), 1200, 520)
+    title2(f, nm("⑤ B. 나눠 맡기 · 합치기 — 요청이 적으면 나눠서 빨리 끝내고, 마지막에 합침",
+                 "나눠 맡기 · 합치기 — 쿼리가 적으면 나눠서 빨리 끝내고, 마지막에 합침"),
+           nm("요청 1개만 있을 때 · 가로 = 시간 · 칸 = 타일 1개의 계산 · 요청이 코어보다 많으면 코어마다 요청 1개를 맡아 나눌 일이 없음",
+              "쿼리 1개만 있을 때 · 가로 = 시간 · 칸 = 타일 1개의 계산 · 쿼리가 코어보다 많으면 코어마다 쿼리 1개를 맡아 나눌 일이 없음"))
     x0, tw, g, lh = 400, 46, 3, 30
     y = 112
     row(f, y, 176, "여러 코어에 나누면", "코어마다 타일 2개")
