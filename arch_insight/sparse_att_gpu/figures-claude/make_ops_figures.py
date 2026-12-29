@@ -16,6 +16,7 @@ p1 = 투영 · p2 = 색인 점수 · p3 = top-k 선택 · p4 = 고른 KV 읽기 
   - 3장의 요소별 디바이스 그림은 디바이스 문서 그림을 그대로 씀 (x24 ~ x26 top-k · x03 attention)
     고른 KV 읽기만 p4a ~ p4d-devices = x20 ~ x23의 사본 (make_device_figures.OPS · 요소 이름을 04 문서의 말로 씀)
     04 문서는 요소마다 개념 → 개념 그림 (p4a ~ p4c · p2b) → 디바이스별 그림 (p4a ~ p4d-devices) 순서
+  - p4e-time-h800 = 04 문서 4장 시간 계산 그림 (H800 · 쿼리 1개 · 층 1개 · 식의 항 시간과 FlashMLA 실측 · 루프라인 값 = 행렬곱 최대치)
 수치: DSA (DeepSeek-V3.2) · decode 1스텝 · 문맥 128K · 출처는 각 문서 출처 표와 같음
 """
 import os
@@ -23,7 +24,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from make_figures import (Fig, arrow, save, text_w, INK, MUTED, AXIS, BOX, BOX_E, MEM, MEM_L, CMP, IDX, IDX_L,  # noqa: E402
+from make_figures import (Fig, arrow, save, text_w, INK, MUTED, AXIS, BOX, BOX_E, MEM, MEM_L, CMP, CVT, IDX, IDX_L,  # noqa: E402
                           GRAY_L, GRAY_M)
 from make_tensor_figures import (WHITE, BAD, BAD_L, GOOD, GOOD_L, WARN, WARN_L, MEMBAND, MEMBAND_E,  # noqa: E402
                                  title2, fac, num)
@@ -352,9 +353,67 @@ def p2_devices():
               ("색인 키 읽기 시간 (GPU = 100%)", "head별 점수를 합치는 곳"), None, rows, (G, Y, N))
 
 
-ALL = [p1_op, p2_op, p4_op, p_factors, p4_factor_devices, p3_devices, p4_devices, p1_devices, p2_devices]
+def p4_time():
+    """04 문서 4장 · H800 · 쿼리 1개 · 층 1개: 식의 항 (메모리 · 형식 변환 · 행렬곱) 시간과 FlashMLA 실측 시간.
+    메모리 = 2,048행 × 672 B (32 B 단위로 읽음) ÷ 3,350 GB/s · 유효 대역폭 = × 0.8 (흩어 읽기 효율 80%대 · 추정)
+    행렬곱 = 570 MFLOP ÷ 989 TFLOPS (루프라인 값) · 형식 변환 = 행렬곱 × 25 ÷ 34 (토큰 1개 cycle · crossover 후 · 계산값)
+    실측 = 570 MFLOP ÷ 410 TFLOPS · 회색 = 고정 시간 약 12% (top-k 2,048 · 410 · 460 TFLOPS 두 점에 맞춘 추정)."""
+    flop = 2048 * 2 * 128 * (576 + 512)
+    t_mem = 2048 * 672 / 3.35e12 * 1e6
+    t_mma = flop / 989e12 * 1e6
+    t_real = flop / 410e12 * 1e6
+    W, H, x0, sc = 1200, 612, 470, 390                   # 막대 시작 · 1 µs의 길이
+    f = Fig("p4e-time-h800", W, H)
+    title2(f, "H800 — 메모리 시간은 유효 대역폭으로 늘려도 짧고, 실측은 루프라인 값의 2.4배",
+           "고른 KV 읽기 + attention 계산 · 쿼리 1개 · 층 1개 · head 128 · top-k 2,048 · 실측 = FlashMLA 410 TFLOPS (batch 128 · s_q 2)")
+    rows = [(188, 54, "메모리 — 최대 대역폭", ["실제로 읽는 1.38 MB ÷ 3,350 GB/s"], t_mem, MEM, None),
+            (248, 54, "메모리 — 유효 대역폭", ["흩어 읽기 효율 80%를 곱함 (추정)"], t_mem / 0.8, MEM_L, MEM),
+            (308, 54, "형식 변환 (FP8 → BF16)", ["행 1개에 25 cycle · SM 2개가 나눠 맡기 전에는 50 cycle"], t_mma * 25 / 34, CVT, None),
+            (368, 54, "행렬곱 — 최대치 = 루프라인 값", ["570 MFLOP ÷ 989 TFLOPS"], t_mma, CMP, None),
+            (466, 70, "FlashMLA 실측", ["410 TFLOPS · 행렬곱 최대치의 41%", "회색 = 고정 시간 약 12% (추정)"], t_real, INK, None)]
+    yb = rows[-1][0] + rows[-1][1]
+    for t in (0, .5, 1, 1.5):
+        x = x0 + sc * t
+        f.text(x, 150, f"{t:.1f} µs" if t else "0", 13, "middle", 400, MUTED)
+        f.line(x, 156, x, 162, MUTED, 1.2)
+        f.line(x, 186, x, yb, GRAY_L, 1.2)
+    f.text(64, 178, "식의 항 — 세 일은 겹쳐 돌아서, 가장 긴 항이 시간을 정함", 15, "start", 700, MUTED)
+    f.text(64, 456, "실측", 15, "start", 700, MUTED)
+    for y, h, name, subs, t, fill, dash in rows:
+        f.rect(40, y, W - 80, h, WHITE, BOX_E, 12, 1.3)
+        f.text(64, y + 24, name, 16.5, weight=700)
+        for i, s in enumerate(subs):
+            f.text(64, y + 44 + i * 18, s, 13, color=MUTED)
+        by, bh, bw = y + (h - 26) / 2, 26, sc * t
+        xr = x0 + sc * t_mma                               # 루프라인 값 = 식의 가장 긴 항 (점선)
+        lab = f"{t:.2f} µs"
+        if dash:
+            f.rect(x0, by, bw, bh, fill, dash, 4, 1.6, "6 4")
+        elif fill == INK:
+            fx = sc * t * .12
+            f.rect(x0, by, bw, bh, fill, rx=4)
+            f.rect(x0, by, fx, bh, GRAY_M, rx=4)
+            f.text(x0 + fx / 2, by + 18, "고정", 12.5, "middle", 700)
+            f.text((xr + x0 + bw) / 2, by + 18, "softmax · 동기화 등 식에 없는 일도 포함", 13, "middle", 600, WHITE)
+            lab += " (2.4배)"
+        else:
+            f.rect(x0, by, bw, bh, fill, rx=4)
+        if x0 + bw < xr - 4:                               # 점선 앞에서 끝나는 막대는 값을 막대 안 오른쪽에 씀
+            f.text(x0 + bw - 10, by + 19, lab, 15, "end", 700, WHITE if fill == MEM else MEM if dash else INK)
+        else:
+            f.text(x0 + bw + 10, by + 19, lab, 15, "start", 700)
+    xr = x0 + sc * t_mma
+    f.line(xr, 166, xr, yb, CMP, 1.6, "6 5")
+    f.text(xr + 8, 178, "루프라인 값", 13, "start", 700, CMP)
+    f.text(40, H - 26, "→ 메모리 대역폭은 peak의 80%로 잡아도 시간을 정하지 않음 · 실측에 맞추려면 계산 효율과 고정 시간을 정함",
+           16.5, weight=700)
+    save(f)
+
+
+ALL = [p1_op, p2_op, p4_op, p_factors, p4_factor_devices, p3_devices, p4_devices, p1_devices, p2_devices, p4_time]
 NAMES = {p1_op: "p1", p2_op: "p2", p4_op: "p4", p_factors: "p2b p2c p3a p3c p4a p4b p4c p5b",
-         p4_factor_devices: "p4a p4b p4c p4d", p3_devices: "p3", p4_devices: "p4", p1_devices: "p1", p2_devices: "p2"}
+         p4_factor_devices: "p4a p4b p4c p4d", p3_devices: "p3", p4_devices: "p4", p1_devices: "p1", p2_devices: "p2",
+         p4_time: "p4e"}
 
 if __name__ == "__main__":
     keys = sys.argv[1:]
