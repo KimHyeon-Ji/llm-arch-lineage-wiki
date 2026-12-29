@@ -879,23 +879,41 @@ def e07b_rows():
 
 
 def e07c_read_unit():
-    f = Fig("e07c-read-unit", 1200, 340)
-    title2(f, "④ C. 최소 읽기 단위 — 행보다 작으면 필요한 만큼만 읽음",
-           "파랑 = 필요한 행 1개 · 회색 칸 = 메모리가 한 번에 내주는 가장 작은 크기")
-    x0, L, tx = 420, 300, 860
+    # 메모리는 최소 읽기 단위로만 내줌 → 행이 걸친 단위를 통째로 읽고, 행 밖 부분(회색)은 버림
+    # 위 줄 = 메모리 (세로선 = 단위 경계) · 아래 줄 = 실제로 읽는 양 (길수록 오래 걸림) · 고른 행 3개는 흩어져 있음
+    f = Fig("e07c-read-unit", 1200, 480)
+    title2(f, "④ C. 최소 읽기 단위 — 단위가 크면 행 밖 부분까지 읽고 버림",
+           "최소 읽기 단위 = 메모리가 한 번에 내주는 가장 작은 크기 · 파랑 = 고른 행 · 회색 = 함께 읽고 버리는 부분")
+    x0, L, rw, g, rh = 420, 512, 84, 4, 26
+    starts = (36, 196, 380)
+
+    def case(y, head, sub, u, tag, good):
+        row(f, y, 148, head, sub)
+        f.text(x0 - 14, y + 52, "메모리", 14, "end", 700, MEM)
+        f.text(x0 - 14, y + 94, "실제로 읽는 양", 14, "end", 700, INK)
+        my, by = y + 34, y + 76
+        f.rect(x0, my, L, rh, MEMBAND, MEMBAND_E, 4, 1.2)
+        cover = [((s // u) * u, -(-(s + rw) // u) * u, s) for s in starts]   # 행이 걸친 단위 전체
+        for a, b, s in cover:
+            f.rect(x0 + a, my, b - a, rh, GRAY_L, GRAY_M, 3, 1.2)
+        f.raw("".join(f'<line x1="{x0 + k * u}" y1="{my}" x2="{x0 + k * u}" y2="{my + rh}" '
+                      f'stroke="#aab7cc" stroke-width="1"/>' for k in range(1, L // u)))
+        for a, b, s in cover:
+            f.rect(x0 + s, my, rw, rh, MEM, "none", 3)
+        x = x0
+        for a, b, s in cover:
+            f.rect(x, by, b - a, rh, GRAY_L, GRAY_M, 3, 1.2)
+            f.rect(x + s - a, by, rw, rh, MEM, "none", 3)
+            x += b - a + g
+        span(f, x0, x - g, y + 128, tag, good)
+        return my
+
     y = 112
-    row(f, y, 92, "단위가 작으면")
-    for i in range(L // 20):
-        f.rect(x0 + i * 20, y + 24, 18, 44, GRAY_L, GRAY_M, 3, 1)
-    f.rect(x0, y + 34, L - 2, 24, MEM, "none", 4)
-    res(f, tx, y + 52, "거의 필요한 만큼만 읽음", True)
-    y2 = y + 92 + 16
-    row(f, y2, 92, "단위가 크면")
-    for i in range(3):
-        f.rect(x0 - 90 + i * 160, y2 + 24, 158, 44, GRAY_L, GRAY_M, 3, 1)
-    f.rect(x0, y2 + 34, L - 2, 24, MEM, "none", 4)
-    res(f, tx, y2 + 52, "필요 없는 부분도 읽음", False)
-    f.h = y2 + 92 + 24
+    case(y, "단위가 작으면", "단위가 행보다 훨씬 작음", 8, "거의 필요한 만큼만 읽음", True)
+    y2 = y + 148 + 16
+    my = case(y2, "단위가 크면", "행이 단위 여러 개에 걸침", 64, "더 읽은 만큼 오래 걸림", False)
+    dimh(f, x0, x0 + 64, my - 9, "단위 1개", MUTED, 13)
+    f.h = y2 + 148 + 24
     save(f)
 
 
