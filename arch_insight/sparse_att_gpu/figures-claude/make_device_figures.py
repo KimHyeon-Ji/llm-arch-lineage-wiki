@@ -1,9 +1,12 @@
-"""sparse-attention-device-dataflow-claude.md 그림 (입문판) — x01 · x03 ~ x06 · x08 · x09 · x18 · x20 ~ x26.
+"""sparse-attention-device-dataflow-claude.md 그림 (입문판) — x03 ~ x05 · x18 · x20 ~ x26.
 
   python make_device_figures.py        → 이 폴더에 전부 (*.svg · *.png, PNG는 headless Chrome 2배)
   python make_device_figures.py x20    → 이름에 x20이 들어간 그림만
+  x04 = 한눈에 보기 (문서 맨 위) · x05 = 디바이스 6가지 (1장)
   ③ top-k는 손해 요소별 그림 (x24 A 고르는 방법 · x25 B 맡는 유닛 · x26 C 한 번에 다루는 후보 수)
   ④ 모아 오기는 손해 요소별 그림 (x20 A 명령을 내는 곳 · x21 B 명령 1개의 행 수 · x22 C 최소 읽기 단위 · x23 D 겹치기)
+  ⑤ attention은 x03 A 행렬 ↔ 벡터 유닛의 위치 · x18 B 나눠 맡기와 합치기
+  단계마다 공통 흐름 그림은 두지 않고, 앞 문서 2.3 ~ 2.5 (t06 · t07 · t08)로 연결함 → make_tensor_figures.py
 
 글은 적게: 그림에는 디바이스 이름 · 핵심 수치만 적고, 설명은 본문에 둠.
 도구 · 색은 make_tensor_figures.py와 같음 (메모리 = 파랑 띠 · 칩 = 회색 · 알약 = 일하는 유닛 · 초록 = 문제 없음 · 빨강 = 병목).
@@ -31,67 +34,6 @@ from make_tensor_figures import (WHITE, BAD, BAD_L, GOOD, GOOD_L, WARN, WARN_L, 
                                  title2, cells, unit, badge, stag, shade, route)
 
 SEL = (1, 4, 6)          # 흩어진 KV 행 그림에서 고른 행
-
-
-# ---------------------------------------------------------------- x01 해야 하는 일
-def x01_need():
-    f = Fig("x01-need", 1320, 456)
-    title2(f, "디바이스가 바뀌어도 해야 하는 일은 같음 — 차이는 ③ · ④ · 저장에서 큼",
-           "DSA · decode 1스텝 · 문맥 128K · ① · ⑥ 투영은 dense와 같아서 뺌 · 아래 표지 = 디바이스에 따른 차이")
-    y0, h, w = 116, 312, 222
-    xs = [40, 290, 540, 790, 1056]
-    names = [(2, "색인 점수"), (3, "top-k"), (4, "KV 읽기"), (5, "attention")]
-    texts = [("색인 키 13만 행을", "순서대로 전부 읽음"), ("점수 13만 개 중", "큰 2,048개를 고름"),
-             ("흩어진 656 B 행", "2,048개를 모아 옴"), ("칩 안에서 계산", "QKᵀ → softmax → PV"),
-             ("요청 1개 · 61층 · 128K", "sparse여도 줄지 않음")]
-    big = [False, True, True, False, True]
-    for k, x in enumerate(xs):
-        cx = x + w / 2
-        f.rect(x, y0, w, h, WHITE, BOX_E, 14, 1.4, None if k < 4 else "7 5")
-        if k < 4:
-            stag(f, x + 16, y0 + 38, *names[k])
-            if k < 3:
-                arrow(f, x + w + 4, y0 + h / 2, x + w + 25, y0 + h / 2, AXIS, 2)
-        else:
-            f.text(x + 16, y0 + 38, "저장", 18, weight=700)
-        a, b = texts[k]
-        f.text(cx, y0 + 214, a, 15.5, "middle")
-        f.text(cx, y0 + 238, b, 15.5, "middle")
-        if big[k]:
-            badge(f, cx, y0 + 288, "차이 큼", BAD_L, BAD, BAD, "middle", 15)
-        else:
-            badge(f, cx, y0 + 288, "차이 작음", GOOD_L, GOOD, GOOD, "middle", 15)
-    # ② 색인 키 전부를 순서대로
-    cx = xs[0] + w / 2
-    cells(f, cx - 72, y0 + 66, 6, 12, IDX, cs=12, a=.55)
-    arrow(f, cx - 72, y0 + 162, cx + 72, y0 + 162, IDX, 2.6)
-    # ③ 점수 → 고른 위치
-    cx = xs[1] + w / 2
-    hi = {2, 6, 7, 11}
-    cells(f, cx - 84, y0 + 78, 1, 14, CMP, cs=12,
-          fn=lambda i, j: .95 if j in hi else .12 + .2 * ((j * 5) % 4) / 3)
-    arrow(f, cx, y0 + 100, cx, y0 + 136, AXIS, 2)
-    cells(f, cx - 24, y0 + 144, 1, 4, IDX, cs=12, a=.95)
-    # ④ 흩어진 행 → 모은 타일
-    cx = xs[2] + w / 2
-    gx, gy, cs = cx - 92, y0 + 66, 11
-    cells(f, gx, gy, 8, 6, MEM, cs=cs, fn=lambda i, j: .95 if i in SEL else .12)
-    tx, ty = cx + 26, gy + 27
-    cells(f, tx, ty, 3, 6, MEM, cs=cs, a=.95)
-    for k, r in enumerate(SEL):
-        arrow(f, gx + 6 * cs + 5, gy + r * cs + cs / 2, tx - 6, ty + k * cs + cs / 2, MEM, 1.6)
-    # ⑤ Q × K → 점수 (칩 안)
-    cx = xs[3] + w / 2
-    cells(f, cx - 95, y0 + 84, 5, 5, CMP, cs=11, a=.9)
-    f.text(cx - 29, y0 + 118, "×", 20, "middle", 700)
-    cells(f, cx - 18, y0 + 84, 5, 4, MEM, cs=11, a=.9)
-    f.text(cx + 38, y0 + 118, "=", 20, "middle", 700)
-    cells(f, cx + 50, y0 + 84, 5, 4, CMP, cs=11, fn=shade)
-    # 저장
-    cx = xs[4] + w / 2
-    cells(f, cx - 55, y0 + 62, 7, 11, MEM, cs=10, fn=lambda i, j: (IDX, .55) if j >= 9 else .45)
-    f.text(cx, y0 + 172, "6.3 GB", 26, "middle", 700, MEM)
-    save(f)
 
 
 # ---------------------------------------------------------------- x03 ⑤ attention
@@ -134,7 +76,7 @@ def x03_attn():
 # ---------------------------------------------------------------- x04 정리
 def x04_summary():
     f = Fig("x04-summary", 1320, 580)
-    title2(f, "정리 — 병목이 되는 단계가 디바이스마다 다름",
+    title2(f, "한눈에 보기 — 병목이 되는 단계가 디바이스마다 다름",
            "DSA · decode · 문맥 128K · 칸 색 = GPU와 비교해 문제가 되는 정도")
     devs = [("GPU", "B200 · 기준"), ("TPU", "Ironwood"), ("Ascend", "910C"), ("Trainium2", "AWS"),
             ("Groq LPU", "SRAM만 씀"), ("HBM 밖", "CPU 메모리 · SSD")]
@@ -143,7 +85,7 @@ def x04_summary():
     G, Y, R, N = "g", "y", "r", "n"
     data = [
         [(G, "개수 세기 방식", "약 76 µs"), (R, "정렬 방식이라 느림", "페이지 단위로 고름"),
-         (Y, "색인 커널 안에서", "k ≤ 2,048만"), (R, "약 110 µs", "GpSimd를 ④와 나눠 씀"),
+         (Y, "②와 한 커널에서 정렬", "k 2,048까지"), (R, "약 110 µs", "GpSimd를 ④와 나눠 씀"),
          (R, "정렬 명령 없음", "공개 자료 기준"), (N, "GPU와 같음", "")],
         [(G, "SM마다 모아 읽기", "손해 거의 없음"), (R, "행마다 명령", "약 50 ns × 2,048"),
          (R, "행마다 복사", "접근 단위 512 B"), (R, "2 KiB 미만 비효율", "실제의 16배를 옮김"),
@@ -322,161 +264,6 @@ def x05_hw():
     save(f)
 
 
-# ---------------------------------------------------------------- 공통 흐름 + 손해 요소 (x06 · x08 · x09)
-def fac(f, x, y, letter, s, size=15):
-    """손해 요소 표지: 빨간 동그라미 글자 + 빨간 굵은 설명. y = 글자 기준선."""
-    f.rect(x, y - 18, 24, 24, BAD, BAD, 12, 1)
-    f.text(x + 12, y - 1, letter, 14, "middle", 700, WHITE)
-    f.text(x + 32, y, s, size, "start", 700, BAD)
-
-
-def step_row(f, y, steps, h=104, x0=64, w_all=1192, gap=46):
-    """단계 카드 한 줄. steps = (제목, 보조, [(알약, 종류)]). 반환 = [(x, w)]."""
-    n = len(steps)
-    w = (w_all - gap * (n - 1)) / n
-    out = []
-    for i, (head, sub, ps) in enumerate(steps):
-        x = x0 + i * (w + gap)
-        f.rect(x, y, w, h, WHITE, INK, 12, 1.5)
-        f.text(x + 18, y + 32, head, 17, weight=700)
-        if sub:
-            f.text(x + 18, y + 56, sub, 13.5, color=MUTED)
-        if ps:
-            pills(f, x + 18, y + 90, [(t, k, False) for t, k in ps], 14)
-        if i:
-            arrow(f, x - gap + 6, y + h / 2, x - 6, y + h / 2, INK, 1.8)
-        out.append((x, w))
-    return out
-
-
-def flow_top(f, h):
-    """공통 흐름 판 + 메모리 띠. 반환 = 메모리 띠 위 y."""
-    f.rect(40, 108, 1240, h, BOX, BOX_E, 14, 1.3)
-    f.text(64, 142, "공통 흐름", 18, weight=700)
-    my = 160
-    f.rect(64, my, 1192, 72, MEMBAND, MEMBAND_E, 12, 1.4)
-    f.text(84, my + 43, "메모리", 16, weight=700, color=MEM)
-    return my
-
-
-def x06_gather_flow():
-    f = Fig("x06-gather-flow", 1320, 630)
-    title2(f, "④ 모아 오기 — 흩어진 행 2,048개를 하나씩 찾아서 칩으로 모음",
-           "고른 위치가 2,048개라서 ④-1 ~ ④-3도 2,048번씩 함 · 빨강 = 디바이스마다 차이가 나는 곳")
-    # 메모리
-    f.rect(40, 108, 1240, 174, MEMBAND, MEMBAND_E, 14, 1.5)
-    f.text(60, 140, "메모리 (HBM)", 17, weight=700, color=MEM)
-    f.text(64, 176, "고른 위치 2,048개", 15, weight=700, color=IDX)
-    f.text(64 + text_w("고른 위치 2,048개", 15) + 8, 176, "몇 번째 토큰인지만 있음", 13, color=MUTED)
-    for i, v in enumerate(("165", "1,203", "7,450", "90,117")):
-        x = 64 + i * 70
-        f.rect(x, 190, 62, 30, IDX_L, IDX, 6, 1.4)
-        f.text(x + 31, 210, v, 13.5, "middle", 700)
-    f.text(356, 212, "…", 17, "middle", 700, IDX)
-    f.line(64, 232, 372, 232, IDX, 1.6)
-    for x in (64, 372):
-        f.line(x, 226, x, 232, IDX, 1.6)
-    f.text(470, 176, "KV cache", 15, weight=700, color=MEM)
-    f.text(470 + text_w("KV cache", 15) + 8, 176, "진한 줄 = 고른 행", 13, color=MUTED)
-    hot = {0: (2,), 1: (0, 4), 2: (5,), 3: (1, 3), 4: (5,), 5: (2, 4), 6: (5,), 7: (0, 3), 8: (4,), 9: (1,)}
-    for p in range(10):
-        x = 470 + p * 77
-        for r in range(6):
-            f.rect(x, 190 + r * 11, 68, 7, MEM if r in hot[p] else "#c9dcf5", rx=2)
-    f.line(470, 258, 538, 258, MUTED, 1.2)
-    for x in (470, 538):
-        f.line(x, 254, x, 258, MUTED, 1.2)
-    f.text(504, 274, "페이지", 12, "middle", 400, MUTED)
-    # 칩
-    f.rect(40, 318, 1240, 284, BOX, BOX_E, 14, 1.5)
-    f.text(60, 350, "칩", 17, weight=700)
-    # 메모리 → 칩: 위치는 1개씩, 흩어진 행은 1개씩 버퍼로
-    arrow(f, 218, 234, 218, 374, IDX, 2.4)
-    f.text(230, 304, "위치를 1개씩 꺼냄", 13, "start", 700, IDX)
-    for p, r in ((1, 4), (2, 5), (3, 3), (4, 5), (5, 4), (6, 5), (7, 3), (8, 4)):
-        f.line(470 + p * 77 + 34, 190 + r * 11 + 3.5, 936, 344, MEM, 1.3)
-    arrow(f, 936, 344, 936, 372, MEM, 2.4)
-    f.text(700, 304, "흩어진 행을 1개씩 가져옴", 13, "end", 700, MEM)
-    sy, sh, sw = 384, 116, 216
-    steps = ((84, "④-1 위치 → 행 번호", "페이지 표를 찾아봄", [("스칼라", "sca")]),
-             (342, "④-2 행 번호 → 주소", "곱셈과 덧셈으로 계산", [("스칼라", "sca")]),
-             (600, "④-3 복사 명령", "주소 1개에 명령 1개", [("스칼라", "sca"), ("복사 장치", "dma")]))
-    for i, (x, head, sub, ps) in enumerate(steps):
-        for k in (2, 1):
-            f.rect(x + 6 * k, sy + 6 * k, sw, sh, WHITE, GRAY_M, 12, 1.2)
-        f.rect(x, sy, sw, sh, WHITE, INK, 12, 1.6)
-        f.text(x + 16, sy + 32, head, 16, weight=700)
-        f.text(x + 16, sy + 57, sub, 13.5, color=MUTED)
-        pills(f, x + 16, sy + 96, [(t, k, False) for t, k in ps], 13.5)
-        badge(f, x + sw + 8, sy + 6, "× 2,048", INK, INK, WHITE, "end", 13)
-        if i:
-            arrow(f, x - 27, sy + sh / 2, x - 3, sy + sh / 2, INK, 1.8)
-    arrow(f, 831, sy + sh / 2, 868, sy + sh / 2, INK, 1.8)
-    # 칩 버퍼: 흩어진 행이 모이는 곳
-    f.rect(872, 376, 128, 152, WHITE, INK, 10, 1.6)
-    f.text(936, 400, "칩 버퍼", 14, "middle", 700)
-    for k in range(6):
-        on = k < 4
-        f.rect(886, 414 + k * 17, 100, 11, MEM if on else WHITE, MEM if on else GRAY_M, 2, 1.1)
-    arrow(f, 1004, sy + sh / 2, 1036, sy + sh / 2, INK, 1.8)
-    f.rect(1040, sy, 216, sh, WHITE, INK, 12, 1.6)
-    f.text(1056, sy + 32, "④-4 형식 변환", 16, weight=700)
-    f.text(1056, sy + 57, "⑤ 계산으로 넘김", 13.5, color=MUTED)
-    pills(f, 1056, sy + 96, [("벡터", "vec", False)], 13.5)
-    fac(f, 84, 576, "A", "④-1 ~ ④-3을 몇 곳에서 나눠 하는지")
-    fac(f, 600, 576, "B", "명령 1개가 옮기는 행 수")
-    fac(f, 1010, 344, "C", "최소 읽기 단위")
-    fac(f, 1040, 576, "D", "⑤ 계산과 겹치는지")
-    save(f)
-
-
-def x08_topk_flow():
-    f = Fig("x08-topk-flow", 1320, 532)
-    title2(f, "③ top-k — 흐름은 어느 디바이스나 같고, 손해는 3곳에서 생김",
-           "점수 131,072개에서 큰 2,048개의 위치를 고름 · 빨간 글자 = 디바이스에 따라 손해가 생기는 곳")
-    my = flow_top(f, 402)
-    cells(f, 190, my + 22, 2, 34, CMP, cs=13, fn=lambda i, j: .2 + .7 * (((i * 7 + j * 13) % 11) / 10))
-    f.text(190 + 34 * 13 + 18, my + 43, "점수 0.5 MB", 15, "start", 700, CMP)
-    cells(f, 900, my + 22, 2, 16, IDX, cs=13, a=.9)
-    f.text(900 + 16 * 13 + 18, my + 43, "위치 8 KB", 15, "start", 700, IDX)
-    cy = 272
-    xs = step_row(f, cy, [("점수 읽기", "방법에 따라 여러 번", [("복사 장치", "dma")]),
-                          ("고르기", "세기 · 정렬 · 전용 명령", [("벡터", "vec"), ("스칼라", "sca")]),
-                          ("위치 쓰기", "2,048개", [("복사 장치", "dma")]),
-                          ("④ 시작", "③이 끝나야 시작", None)])
-    arrow(f, xs[0][0] + 130, my + 74, xs[0][0] + 130, cy - 4, CMP, 2.6)
-    arrow(f, xs[2][0] + 130, cy - 4, xs[2][0] + 130, my + 74, IDX, 2.6)
-    fac(f, xs[1][0] + 18, cy + 144, "A", "고르는 방법")
-    fac(f, xs[1][0] + 18, cy + 178, "B", "맡는 유닛")
-    fac(f, xs[1][0] + 18, cy + 212, "C", "한 번에 다루는 후보 수")
-    save(f)
-
-
-def x09_attn_flow():
-    f = Fig("x09-attn-flow", 1320, 462)
-    title2(f, "⑤ attention — 흐름은 어느 디바이스나 같고, 손해는 2곳에서 생김",
-           "고른 2,048행 = 64행 타일 32개 · 빨간 글자 = 디바이스에 따라 손해가 생기는 곳")
-    my = flow_top(f, 334)
-    f.text(190, my + 43, "KV — ④가 이미 칩으로 가져옴", 15, "start", 400, MUTED)
-    cells(f, 1000, my + 22, 2, 14, CMP, cs=13, a=.9)
-    f.text(1000 + 14 * 13 + 14, my + 43, "출력", 15, "start", 700, CMP)
-    cy = 272
-    xs = step_row(f, cy, [("QKᵀ", "타일 64행 × q head 128개", [("행렬", "mat")]),
-                          ("softmax", "최댓값 · exp · 합", [("벡터", "vec")]),
-                          ("PV", "확률 × V (같은 타일)", [("행렬", "mat")]),
-                          ("출력 쓰기", "타일 32개를 다 계산한 뒤", None)])
-    x1, x3 = xs[0][0], xs[2][0] + xs[2][1]
-    f.line(x1, cy - 14, x3, cy - 14, MUTED, 1.4)
-    f.line(x1, cy - 14, x1, cy - 6, MUTED, 1.4)
-    f.line(x3, cy - 14, x3, cy - 6, MUTED, 1.4)
-    f.rect((x1 + x3) / 2 - 92, cy - 26, 184, 24, BOX, rx=6)
-    f.text((x1 + x3) / 2, cy - 9, "타일마다 반복 (32번)", 14, "middle", 700, MUTED)
-    arrow(f, xs[3][0] + 130, cy - 4, xs[3][0] + 130, my + 74, CMP, 2.6)
-    fac(f, xs[1][0] + 18, cy + 144, "A", "행렬 ↔ 벡터 유닛의 위치")
-    fac(f, xs[3][0] + 18, cy + 144, "B", "나눠 맡기 · 합치기")
-    save(f)
-
-
 def res_box(f, x, y, w, r):
     fill, stroke, t1, t2 = r
     f.rect(x, y, w, 82, fill, stroke, 12, 1.6)
@@ -564,7 +351,7 @@ def span(f, x1, x2, y, s, color):
 def x20_gather_a():
     f = Fig("x20-gather-a", 1320, 572)
     title2(f, "④ A. 명령을 내는 곳 — 나눠서 동시에 하면 금방 끝남",
-           "고른 위치 2,048개마다 행 번호 → 주소 → 복사 명령 (④-1 ~ ④-3)을 함 · 가로 = 시간")
+           "고른 위치 2,048개마다 행 번호를 찾고, 주소를 계산하고, 복사 명령을 냄 · 가로 = 시간")
     tx, cw = 360, 25
     f.text(64, 132, "고른 위치 2,048개", 15, weight=700, color=IDX)
     f.text(64, 152, "64개씩 32묶음 (숫자 = 묶음)", 13, color=MUTED)
@@ -968,7 +755,7 @@ TOPK_FIGS = [x24_topk_a, x25_topk_b, x26_topk_c]
 FACTOR_FIGS = [x20_gather_a, x21_gather_b, x22_gather_c, x23_gather_d]
 
 
-ALL = [x01_need, x05_hw, x03_attn, x04_summary, x06_gather_flow, x08_topk_flow, x09_attn_flow] + TOPK_FIGS + STAGE_FIGS + FACTOR_FIGS
+ALL = [x04_summary, x05_hw, x03_attn] + TOPK_FIGS + STAGE_FIGS + FACTOR_FIGS
 
 if __name__ == "__main__":
     keys = sys.argv[1:]
