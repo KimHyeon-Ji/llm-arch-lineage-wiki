@@ -1,5 +1,6 @@
 """sparse-attention-tensor-dataflow-claude.md 그림 (입문판 · 디바이스 공통) — t01 ~ t08 · e05b ~ e08b.
-t06b (top-k 세기 예시)는 디바이스별 문서(sparse-attention-device-dataflow-claude.md) 2장 GPU에서 씀.
+t06b (top-k 세기 예시)는 디바이스별 문서(sparse-attention-device-dataflow-claude.md) 2장 top-k 선택에서 씀.
+NAMED = True로 그리면 t06 ~ t08의 사본 x06 ~ x08을 만듦 (디바이스별 문서용 · 단계 번호 대신 연산 이름) → make_device_figures.py
 
   python make_tensor_figures.py        → 이 폴더에 전부 (*.svg · *.png, PNG는 headless Chrome 2배)
   python make_tensor_figures.py t05    → 이름에 t05가 들어간 그림만
@@ -142,6 +143,9 @@ def fac(f, x, y, letter, s=None, size=15):
 
 # ---------------------------------------------------------------- 단계 지도 · 띠
 STAGES = ["① 투영", "② 색인 점수", "③ top-k", "④ KV 읽기", "⑤ attention", "⑥ 출력 투영"]
+OPS = ["투영", "색인 점수", "top-k 선택", "고른 KV 읽기", "attention 계산", "출력 투영"]
+NAMED = False      # True = 디바이스별 문서 사본: 단계 번호 대신 연산 이름 · 파일 이름은 아래 표
+NAMED_FILES = {"t06-topk": "x06-op-topk", "t07-gather": "x07-op-gather", "t08-attn": "x08-op-attn"}
 GROUP = ["n", "s", "s", "r", "n", "n"]          # n = dense와 같음 · s = sparse가 더함 · r = 읽는 방식이 바뀜
 PALE = {"n": (BOX, BOX_E), "s": (IDX_L, "#9fdcc3"), "r": (HL, HL_E)}
 
@@ -150,7 +154,7 @@ def stage_map(f, y, cur):
     """맨 위 단계 지도. 지금 단계 = 검정. ②→③ · ③→④ 화살표 = 빨강 (앞 단계가 끝나야 시작)."""
     gap = 26
     w = (f.w - 80 - gap * 5) / 6
-    for i, s in enumerate(STAGES):
+    for i, s in enumerate(OPS if NAMED else STAGES):
         x = 40 + i * (w + gap)
         if i == cur:
             f.rect(x, y, w, 34, INK, INK, 17, 1.5)
@@ -178,11 +182,16 @@ def traits(f, items):
     f.h = y + 64 + 26
 
 
+def nm(numbered, named):
+    """단계 번호를 쓴 글 (이 문서) · 연산 이름을 쓴 글 (NAMED = 디바이스별 문서 사본)."""
+    return named if NAMED else numbered
+
+
 def frame(name, ttl, sub, cur, mh, ch, gap=84, w=1200):
     """단계 그림 틀. 반환 = (Fig, 메모리 띠 위, 칩 띠 위)."""
     my = 160
     cy = my + mh + gap
-    f = Fig(name, w, cy + ch + 26)
+    f = Fig(NAMED_FILES.get(name, name) if NAMED else name, w, cy + ch + 26)
     title2(f, ttl, sub)
     stage_map(f, 102, cur)
     f.rect(40, my, w - 80, mh, MEMBAND, MEMBAND_E, 14, 1.5)
@@ -425,17 +434,17 @@ def t05_index():
 
 # ---------------------------------------------------------------- t06 ③ top-k
 def t06_topk():
-    f, my, cy = frame("t06-topk", "③ top-k — 점수 131,072개를 모두 보고, 큰 2,048개의 위치를 고름",
+    f, my, cy = frame("t06-topk", nm("③ top-k", "top-k 선택") + " — 점수 131,072개를 모두 보고, 큰 2,048개의 위치를 고름",
                       "DSA · 행렬곱이 아닌 비교 · 빨간 글자 = 처리 시간에 영향을 주는 요소", 2, 150, 214)
     ty = my + 76
     hot = (5, 17, 26, 30)
 
     def pat(i, j):
         return .95 if j in hot else .15 + .35 * (((j * 7) % 9) / 8)
-    f.text(80, ty - 14, "점수 131,072개 (②가 씀)", 16, weight=700, color=CMP)
+    f.text(80, ty - 14, nm("점수 131,072개 (②가 씀)", "점수 131,072개 (색인 점수가 씀)"), 16, weight=700, color=CMP)
     cells(f, 80, ty, 1, 34, CMP, cs=12, fn=pat)
-    badge(f, 80, ty + 50, "②가 다 끝나야 시작", BAD_L, BAD, BAD)
-    f.text(800, ty - 14, "고른 위치 2,048개 → ④", 16, weight=700, color=IDX)
+    badge(f, 80, ty + 50, nm("②가 다 끝나야 시작", "색인 점수가 다 끝나야 시작"), BAD_L, BAD, BAD)
+    f.text(800, ty - 14, nm("고른 위치 2,048개 → ④", "고른 위치 2,048개 → 고른 KV 읽기"), 16, weight=700, color=IDX)
     cells(f, 800, ty, 1, 16, IDX, cs=14, a=.9)
     # 칩
     top = cy + 84
@@ -468,15 +477,16 @@ def num(f, x, y, n):
 
 
 def t07_gather():
-    f, my, cy = frame("t07-gather", "④ 고른 KV 읽기 — 위치를 주소로 바꾸고, 흩어진 행을 칩으로 모아 옴",
+    f, my, cy = frame("t07-gather", nm("④ 고른 KV 읽기 — 위치를 주소로 바꾸고, 흩어진 행을 칩으로 모아 옴",
+                                         "고른 KV 읽기 — KV cache에서 고른 행만 흩어 읽어 칩으로 모아 옴"),
                       "DSA · 고른 행 2,048개 × 656 B = 1.34 MB · 빨간 글자 = 처리 시간에 영향을 주는 요소",
                       3, 220, 236, gap=104)
     ty = my + 76
-    f.text(80, ty - 14, "고른 위치 2,048개 (③)", 16, weight=700, color=IDX)
+    f.text(80, ty - 14, nm("고른 위치 2,048개 (③)", "고른 위치 2,048개 (top-k 선택)"), 16, weight=700, color=IDX)
     for k, s in enumerate(("165", "3,018", "…")):
         f.rect(80, ty + k * 32, 96, 26, IDX_L, IDX, 6, 1.3)
         f.text(128, ty + k * 32 + 18.5, s, 15, "middle", 700, IDX)
-    badge(f, 80, ty + 128, "③이 끝나야 시작", BAD_L, BAD, BAD)
+    badge(f, 80, ty + 128, nm("③이 끝나야 시작", "top-k 선택이 끝나야 시작"), BAD_L, BAD, BAD)
     f.text(440, ty - 14, "KV cache (진한 칸 = 고른 행)", 16, weight=700, color=MEM)
     sel = {0: [2], 2: [1, 6], 3: [4], 5: [7], 6: [3], 7: [0, 5]}
     hits = []
@@ -513,7 +523,11 @@ def t07_gather():
     arrow(f, 866, yc, 900, yc, INK, 1.8)
     w4 = unit(f, 906, yc + 7, "FP8 → BF16", "vec")
     arrow(f, 906 + w4 + 6, yc, 906 + w4 + 40, yc, INK, 1.8)
-    f.text(906 + w4 + 46, yc + 6, "⑤로", 16, weight=700)
+    if NAMED:
+        f.text(906 + w4 + 46, yc - 3, "attention", 16, weight=700)
+        f.text(906 + w4 + 46, yc + 16, "계산으로", 16, weight=700)
+    else:
+        f.text(906 + w4 + 46, yc + 6, "⑤로", 16, weight=700)
     caps = [(80, 1, "위치 → 주소"), (x2 - 6, 2, "주소마다 복사 명령"), (566, 3, "흩어진 행을 옮김"),
             (738, None, "버퍼에 쌓임"), (906, 4, "형식 변환")]
     for (x, n, s) in caps:
@@ -524,17 +538,18 @@ def t07_gather():
             f.text(x, yc + 67, s, 14, color=MUTED)
     fac(f, 80, yc + 110, "A", "주소 · 명령을 내는 곳의 수")
     fac(f, 566, yc + 110, "B", "명령 1개가 옮기는 행 수")
-    fac(f, 906, yc + 110, "D", "⑤ 계산과 겹치기")
-    traits(f, [('메모리 → 칩 (읽기)', 'KV 1.34 MB · 흩어서 (2,048곳)'), ('칩 → 메모리 (쓰기)', '없음 (칩 안에서 ⑤로)'),
+    fac(f, 906, yc + 110, "D", nm("⑤ 계산과 겹치기", "attention 계산과 겹치기"))
+    traits(f, [('메모리 → 칩 (읽기)', 'KV 1.34 MB · 흩어서 (2,048곳)'), ('칩 → 메모리 (쓰기)', nm('없음 (칩 안에서 ⑤로)', '없음 (칩 안에서 바로 넘김)')),
                ('읽은 1 B당 계산', '거의 없음 (주소 · 변환)'), ('여러 코어에 나누면', '합칠 일 없음 (행마다 따로)')])
     save(f)
 
 
 # ---------------------------------------------------------------- t08 ⑤ attention
 def t08_attn():
-    f, my, cy = frame("t08-attn", "⑤ attention — Q와 출력은 칩에 두고, 가져온 타일마다 계산함",
+    f, my, cy = frame("t08-attn", nm("⑤ attention", "attention 계산") + " — Q와 출력은 칩에 두고, 가져온 타일마다 계산함",
                       "DSA · 고른 2,048행 · QKᵀ → softmax → PV · 빨간 글자 = 처리 시간에 영향을 주는 요소", 4, 110, 250, gap=78)
-    f.text(250, my + 64, "이 단계는 메모리를 읽지 않음 — KV 타일은 ④가 칩에 넘겨줌", 15, color=MUTED)
+    f.text(250, my + 64, nm("이 단계는 메모리를 읽지 않음 — KV 타일은 ④가 칩에 넘겨줌",
+                            "이 연산은 메모리를 읽지 않음 — KV 타일은 고른 KV 읽기가 칩에 넘겨줌"), 15, color=MUTED)
     f.text(865, my + 48, "출력", 16, weight=700, color=CMP)
     cells(f, 865, my + 60, 1, 12, CMP, cs=14, a=.9)
     top = cy + 60
@@ -542,9 +557,9 @@ def t08_attn():
     lab(f, 146, top + 140, "Q", "칩에 계속 둠", CMP)
     f.text(232, top + 62, "×", 22, "middle", 700)
     cells(f, 252, top, 10, 5, MEM, cs=11, a=.85)
-    lab(f, 279, top + 140, "K 타일", "④가 가져온 행 묶음", MEM)
+    lab(f, 279, top + 140, "K 타일", nm("④가 가져온 행 묶음", "가져온 행 묶음"), MEM)
     arrow(f, 279, cy - 54, 279, top - 6, MEM, 2.4, "6 4")
-    f.text(291, cy - 18, "④가 넘김 · 타일마다", 15, weight=700, color=MEM)
+    f.text(291, cy - 18, nm("④가 넘김 · 타일마다", "고른 KV 읽기가 넘김 · 타일마다"), 15, weight=700, color=MEM)
     f.text(342, top + 62, "=", 22, "middle", 700)
     unit(f, 342, top + 110, "행렬", "mat", "middle", 14)
     cells(f, 377, top, 10, 5, CMP, cs=11, fn=shade)
@@ -564,15 +579,15 @@ def t08_attn():
     lab(f, 949, top + 140, "출력 누적", "칩에 계속 둠", CMP)
     xfer(f, 949, top - 6, my + 80, "모든 타일 뒤 1번 쓰기", CMP)
     fac(f, 962, top - 16, "B", "나눠 맡기 · 합치기")
-    traits(f, [('메모리 → 칩 (읽기)', '없음 (④가 넘김)'), ('칩 → 메모리 (쓰기)', '출력 128 KB'), ('읽은 1 B당 계산', '약 425번 (q head 128개)'), ('여러 코어에 나누면', '부분 결과를 합쳐야 함')])
+    traits(f, [('메모리 → 칩 (읽기)', nm('없음 (④가 넘김)', '없음 (고른 KV 읽기가 넘김)')), ('칩 → 메모리 (쓰기)', '출력 128 KB'), ('읽은 1 B당 계산', '약 425번 (q head 128개)'), ('여러 코어에 나누면', '부분 결과를 합쳐야 함')])
     save(f)
 
 
 # ================================================================ 디바이스별 문서에서 쓰는 그림 (t06b)
-# ---------------------------------------------------------------- t06b ③ top-k 예시
+# ---------------------------------------------------------------- t06b top-k 선택 예시
 def t06b_example():
     f = Fig("t06b-topk-example", 1200, 612)
-    title2(f, "③ top-k 예시 — 앞자리로 칸을 나눠 개수를 세고, 경계 칸만 다음 자리로 다시 셈",
+    title2(f, "top-k 선택 예시 — 앞자리로 칸을 나눠 개수를 세고, 경계 칸만 다음 자리로 다시 셈",
            "예: 점수 16개에서 큰 4개 고르기 · 실제로는 점수 131,072개에서 2,048개를 칸 2,048개로 고름")
     scores = [412, 735, 128, 951, 263, 772, 590, 318, 724, 846, 205, 637, 159, 381, 476, 540]
     x0, y0 = 150, 112
