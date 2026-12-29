@@ -55,81 +55,73 @@ def p_factors():
 
 # ---------------------------------------------------------------- p4 고른 KV 읽기가 하는 일 (차례 5개)
 def p4_op():
-    """위 = 입력 (고른 위치) · 메모리 (KV cache, 진한 줄 = 고른 행) · 아래 = 칩: 차례 카드 → 맡는 유닛 → 요소 A ~ D.
-    1 ~ 4는 고른 위치마다 반복 (점선) · 예 = 위치 165 (본문 1장 접힌 예와 같은 수)."""
+    """위 = 메모리 (top-k 인덱스 · KV cache, 진한 줄 = 고른 행) · 아래 = 칩: 차례 카드 → 맡는 유닛 → 요소 A ~ D.
+    카드 글은 그 차례가 하는 일만 짧게 (예시 수는 본문 1장의 접힌 예에 둠) · 1 ~ 4는 고른 행마다 반복 (점선)."""
     W = 1200
     f = Fig("p4-op-gather", W, 596)
-    title2(f, "고른 KV 읽기 — 위치마다 주소를 찾아 명령을 발행하고, 흩어진 행을 칩으로 옮김",
-           "DSA · 고른 위치 2,048개 · 행 = 토큰 1개의 KV (656 B) · 예: 위치 165 · 빨간 글자 = 처리 시간에 영향을 주는 요소")
-    # 입력 — 고른 위치 (top-k 선택 결과)
-    ty, th = 112, 150
-    f.rect(40, ty, 250, th, WHITE, IDX, 12, 1.6)
-    f.text(60, ty + 32, "고른 위치 2,048개", 16, weight=700, color=IDX)
-    f.text(60, ty + 54, "top-k 선택 결과", 13, color=MUTED)
-    for k, s in enumerate(("165", "3,018", "40,961")):
-        x = 60 + k * 66
-        f.rect(x, ty + 70, 58, 28, IDX_L, IDX, 6, 2.6 if k == 0 else 1.2)
-        f.text(x + 29, ty + 89, s, 14, "middle", 700, IDX)
-    f.text(262, ty + 89, "…", 16, "start", 700, IDX)
-    f.text(60, ty + 128, "몇 번째 토큰인지만 알려 줌", 13, color=MUTED)
-    # 메모리 — KV cache (페이지 9개 · 진한 줄 = 고른 행)
-    mx0, mw = 310, 850
-    f.rect(mx0, ty, mw, th, MEMBAND, MEMBAND_E, 12, 1.5)
-    f.text(mx0 + 20, ty + 30, "메모리 (칩 밖) — KV cache", 16, weight=700, color=MEM)
-    f.text(mx0 + mw - 20, ty + 30, "진한 줄 = 고른 행 (흩어져 있음)", 13, "end", 400, MUTED)
-    sel = {0: [2], 1: [5], 3: [1, 4], 4: [7], 5: [6], 6: [0], 7: [3, 6], 8: [2]}
-    hot = (5, 6)                       # 위치 165 = 행 58,085
+    title2(f, "고른 KV 읽기 — top-k 인덱스로 주소를 찾아, 흩어진 KV 행을 칩으로 옮김",
+           "DSA · 고른 행 2,048개 · 행 = 토큰 1개의 KV (656 B) · 빨간 글자 = 처리 시간에 영향을 주는 요소")
+    # 메모리 — top-k 인덱스 · KV cache
+    my0, mh = 112, 152
+    f.rect(40, my0, W - 80, mh, MEMBAND, MEMBAND_E, 14, 1.5)
+    f.text(60, my0 + 28, "메모리 (칩 밖)", 16, weight=700, color=MEM)
+    f.text(60, my0 + 64, "top-k 인덱스 (2,048개)", 14.5, weight=700, color=IDX)
+    for i in range(8):
+        f.rect(60 + i * 26, my0 + 78, 22, 24, IDX_L, IDX, 4, 1.2)
+    f.text(60 + 8 * 26 + 2, my0 + 96, "…", 15, "start", 700, IDX)
+    kx = 330
+    f.text(kx, my0 + 64, "KV cache (진한 줄 = 고른 행)", 14.5, weight=700, color=MEM)
+    sel = {0: [1], 1: [4], 3: [0, 3], 4: [5], 5: [4], 6: [0], 7: [2, 5], 8: [1]}
+    hot = (5, 4)
     pw, pg = 80, 11
     hx = hy = 0
     for pg_i in range(9):
-        px = mx0 + 20 + pg_i * (pw + pg)
-        f.rect(px, ty + 44, pw, 96, WHITE, "#b9d3f3", 6, 1.2)
-        for r in range(8):
-            yy = ty + 52 + r * 10.6
-            f.rect(px + 7, yy, pw - 14, 6.5, MEM if r in sel.get(pg_i, []) else MEM_L, rx=2)
+        px = kx + pg_i * (pw + pg)
+        f.rect(px, my0 + 76, pw, 68, WHITE, "#b9d3f3", 6, 1.2)
+        for r in range(6):
+            yy = my0 + 83 + r * 10
+            f.rect(px + 7, yy, pw - 14, 6, MEM if r in sel.get(pg_i, []) else MEM_L, rx=2)
             if (pg_i, r) == hot:
-                f.rect(px + 3, yy - 3.5, pw - 6, 13.5, "none", INK, 3, 1.8)
-                hx, hy = px + pw / 2, yy + 10
-    # 칩 — 차례 카드 5개
+                f.rect(px + 3, yy - 3.5, pw - 6, 13, "none", INK, 3, 1.8)
+                hx, hy = px + pw / 2, yy + 9.5
+    # 칩 — 차례 카드 5개 (이름 + 하는 일 두 줄)
     cy0 = 300
-    f.rect(40, cy0, W - 80, 268, BOX, BOX_E, 14, 1.5)
-    f.text(60, cy0 + 30, "칩", 17, weight=700)
-    cw, cg, yc, ch = 196, 25, 362, 98
+    f.rect(40, cy0, W - 80, 270, BOX, BOX_E, 14, 1.5)
+    f.text(60, cy0 + 28, "칩", 17, weight=700)
+    cw, cg, yc, ch = 196, 25, 362, 90
     xs = [60 + i * (cw + cg) for i in range(5)]
-    steps = [("행 번호 찾기", "위치 165 → 행 58,085", "페이지 표를 봄"),
-             ("주소 계산", "행 58,085의 주소", "시작 + 58,085 × 656 B"),
-             ("복사 명령 발행", "주소 · 크기를 적은 명령", "복사 장치에 넘김"),
-             ("행 옮기기", "메모리 → 칩 버퍼", "656 B를 옮김"),
-             ("형식 변환", "FP8 → BF16", "attention 계산으로 넘김")]
+    steps = [("행 번호 찾기", "top-k 인덱스로", "KV 행 번호를 찾음"),
+             ("주소 계산", "행 번호로", "메모리 주소를 계산함"),
+             ("복사 명령 발행", "그 주소의 행을", "칩으로 옮기라고 명령함"),
+             ("행 옮기기", "메모리의 행을", "칩 버퍼로 옮김"),
+             ("형식 변환", "FP8을 BF16으로 바꿔", "attention 계산에 넘김")]
     looks = [(WHITE, GRAY_M)] * 3 + [(MEM_L, MEM), (WHITE, INK)]
-    lx0, lx1 = xs[0] - 10, xs[3] + cw + 10              # 1 ~ 4 = 고른 위치마다 반복
-    f.rect(lx0, yc - 18, lx1 - lx0, ch + 30, "none", MUTED, 12, 1.5, "6 5")
-    lab = "고른 위치 2,048개마다 반복"
+    lx0, lx1 = xs[0] - 10, xs[3] + cw + 10              # 1 ~ 4 = 고른 행마다 반복
+    f.rect(lx0, yc - 18, lx1 - lx0, ch + 26, "none", MUTED, 12, 1.5, "6 5")
+    lab = "고른 행마다 반복 (2,048번)"
     lw = text_w(lab, 14) + 20
     lcx = (lx0 + lx1) / 2
     f.rect(lcx - lw / 2, yc - 30, lw, 24, BOX, "none", 6, 0)
     f.text(lcx, yc - 12, lab, 14, "middle", 700, MUTED)
     for i, (x, (name, a, b), (fill, stroke)) in enumerate(zip(xs, steps, looks)):
         f.rect(x, yc, cw, ch, fill, stroke, 10, 1.6)
-        num(f, x + 24, yc + 27, i + 1)
-        f.text(x + 42, yc + 33, name, 16.5, weight=700)
-        f.text(x + 16, yc + 63, a, 14, weight=700)
-        f.text(x + 16, yc + 85, b, 13, color=MUTED)
+        num(f, x + 24, yc + 25, i + 1)
+        f.text(x + 42, yc + 31, name, 16.5, weight=700)
+        f.text(x + 16, yc + 58, a, 13.5)
+        f.text(x + 16, yc + 78, b, 13.5)
         if i < 4:
             arrow(f, x + cw + 3, yc + ch / 2, x + cw + cg - 3, yc + ch / 2, INK, 1.8)
-    # 위에서 들어오는 것: 위치 → 1 · 고른 행 → 4
+    # 메모리에서 오는 것: top-k 인덱스 → 1 · 고른 행 → 4
     ax = xs[0] + cw / 2
-    arrow(f, ax, ty + th, ax, yc - 3, IDX, 2.2)
-    f.text(ax + 12, 290, "위치 165", 13.5, "start", 700, IDX)
+    arrow(f, ax, my0 + 104, ax, yc - 3, IDX, 2.2)
     arrow(f, hx, hy, hx, yc - 3, MEM, 2.2)
-    f.text(hx + 12, 290, "행 58,085 · 656 B", 13.5, "start", 700, MEM)
     # 맡는 유닛
-    ly = yc + ch + 20
+    ly = yc + ch + 28
 
     def lanebox(x0, x1, s, fill, stroke, col):
         f.rect(x0, ly, x1 - x0, 30, fill, stroke, 15, 1.5)
         f.text((x0 + x1) / 2, ly + 20, s, 14, "middle", 700, col)
-    lanebox(xs[0], xs[2] + cw, "명령 발행 유닛 — GPU는 스레드, TPU · Ascend는 스칼라 유닛", GRAY_L, GRAY_M, INK)
+    lanebox(xs[0], xs[2] + cw, "명령 발행 유닛", GRAY_L, GRAY_M, INK)
     lanebox(xs[3], xs[3] + cw, "복사 장치", WHITE, MEM, MEM)
     lanebox(xs[4], xs[4] + cw, "벡터 유닛", WHITE, INK, INK)
     # 요소 A ~ D — 시간에 영향을 주는 곳 바로 아래
